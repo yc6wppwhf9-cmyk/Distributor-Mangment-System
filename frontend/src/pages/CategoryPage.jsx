@@ -236,33 +236,68 @@ const CategoryPage = () => {
         {/* Mobile Header Image/Banner (Optional - keeping simple for now) */}
 
         {/* Filter Bar - Mobile Sticky */}
-        <div className="sticky top-[60px] z-30 bg-white/95 dark:bg-black/95 backdrop-blur-md border-b border-neutral-100 dark:border-neutral-900 px-4 py-3 flex items-center justify-between md:hidden">
-          <button
-            onClick={() => setFilterOpen(true)}
-            className="flex items-center gap-2 text-neutral-800 dark:text-white"
-          >
-            <Filter className="w-5 h-5" />
-            <span className="text-sm font-medium uppercase tracking-wide">Filter</span>
-            {activeFilterCount > 0 && (
-              <span className="bg-red-600 text-white text-[9px] font-black rounded-full w-4 h-4 flex items-center justify-center leading-none">{activeFilterCount}</span>
+        <div className="sticky top-[60px] z-30 bg-white/95 dark:bg-black/95 backdrop-blur-md border-b border-neutral-100 dark:border-neutral-900 md:hidden">
+          {/* Row 1: Filter | Count | View toggle */}
+          <div className="px-4 py-3 flex items-center justify-between">
+            <button
+              onClick={() => setFilterOpen(true)}
+              className="flex items-center gap-2 text-neutral-800 dark:text-white"
+            >
+              <Filter className="w-5 h-5" />
+              <span className="text-sm font-medium uppercase tracking-wide">Filter</span>
+              {activeFilterCount > 0 && (
+                <span className="bg-red-600 text-white text-[9px] font-black rounded-full w-4 h-4 flex items-center justify-center leading-none">{activeFilterCount}</span>
+              )}
+            </button>
+
+            <span className="text-xs font-medium text-neutral-500">{processedProducts.length} products</span>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setViewMode('grid')}
+                className={`p-1.5 rounded-lg transition-colors ${viewMode === 'grid' ? 'text-neutral-900 dark:text-white bg-neutral-100 dark:bg-neutral-800' : 'text-neutral-300 dark:text-neutral-600'}`}
+              >
+                <Grid2X2 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setViewMode('list')}
+                className={`p-1.5 rounded-lg transition-colors ${viewMode === 'list' ? 'text-neutral-900 dark:text-white bg-neutral-100 dark:bg-neutral-800' : 'text-neutral-300 dark:text-neutral-600'}`}
+              >
+                <LayoutList className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Quick filter chips */}
+          <div className="px-4 pb-3 flex items-center gap-2 overflow-x-auto scrollbar-hide">
+            <button
+              onClick={() => setInStockOnly(v => !v)}
+              className={`flex-shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
+                inStockOnly
+                  ? 'bg-green-600 text-white border-green-600'
+                  : 'bg-transparent text-neutral-500 border-neutral-300 dark:border-neutral-700 dark:text-neutral-400'
+              }`}
+            >
+              Available Stock
+            </button>
+            {priceRange !== 'all' && (
+              <button
+                onClick={() => setPriceRange('all')}
+                className="flex-shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold border bg-neutral-900 text-white border-neutral-900 dark:bg-white dark:text-neutral-900 flex items-center gap-1"
+              >
+                {priceRange === 'under-500' ? 'Under ₹500' : priceRange === '500-1000' ? '₹500–₹1K' : 'Above ₹1K'}
+                <X className="w-3 h-3" />
+              </button>
             )}
-          </button>
-
-          <span className="text-xs font-medium text-neutral-500">{processedProducts.length} products</span>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setViewMode('grid')}
-              className={`p-1.5 rounded-lg transition-colors ${viewMode === 'grid' ? 'text-neutral-900 dark:text-white bg-neutral-100 dark:bg-neutral-800' : 'text-neutral-300 dark:text-neutral-600'}`}
-            >
-              <Grid2X2 className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setViewMode('list')}
-              className={`p-1.5 rounded-lg transition-colors ${viewMode === 'list' ? 'text-neutral-900 dark:text-white bg-neutral-100 dark:bg-neutral-800' : 'text-neutral-300 dark:text-neutral-600'}`}
-            >
-              <LayoutList className="w-4 h-4" />
-            </button>
+            {selectedSubCategory !== 'all' && (
+              <button
+                onClick={() => setSelectedSubCategory('all')}
+                className="flex-shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold border bg-neutral-900 text-white border-neutral-900 dark:bg-white dark:text-neutral-900 flex items-center gap-1"
+              >
+                {selectedSubCategory}
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
 
