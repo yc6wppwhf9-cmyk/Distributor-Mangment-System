@@ -1,0 +1,25 @@
+{
+    "short_name": "Priority Bags",
+    "name": "Priority Bags Distributor Portal",
+    "icons": [
+        {
+            "src": "Priority%20Logo.png",
+            "sizes": "64x64 32x32 24x24 16x16",
+            "type": "image/png"
+        },
+        {
+            "src": "Priority%20Logo.png",
+            "type": "image/png",
+            "sizes": "192x192"
+        },
+        {
+            "src": "Priority%20Logo.png",
+            "type": "image/png",
+            "sizes": "512x512"
+        }
+    ],
+    "start_url": ".",
+    "display": "standalone",
+    "theme_color": "#d91e26",
+    "background_color": "#ffffff"
+}
