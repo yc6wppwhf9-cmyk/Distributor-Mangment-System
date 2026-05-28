@@ -21,7 +21,7 @@ const STATUS_CONFIG = {
   cancelled:  { label: 'Cancelled',  pill: 'bg-red-100 text-red-600',       dot: 'bg-red-500',    icon: AlertCircle  },
 };
 
-const NAV_ITEMS = ['processing', 'confirmed', 'shipped', 'cancelled', 'all', 'analytics', 'inventory'];
+const NAV_ITEMS = ['processing', 'confirmed', 'shipped', 'cancelled', 'all', 'analytics'];
 
 const COLOR_HEX_MAP = {
   'PINK': '#F472B6', 'TURQUOISE BLUE': '#2DD4BF', 'RED': '#EF4444',
@@ -329,14 +329,36 @@ export default function SalesDashboard() {
 
         {/* Nav */}
         <nav className="flex-1 px-4 py-4 space-y-0.5 overflow-y-auto">
+          {/* Prominent Inventory Tab */}
+          <button
+            onClick={() => { setActive('inventory'); setSelected(null); setSelectedProduct(null); setSidebarOpen(false); }}
+            className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-bold transition-all mb-4 border ${
+              activeStatus === 'inventory' 
+                ? 'bg-white text-neutral-900 border-white shadow-sm' 
+                : 'bg-neutral-800 text-white border-neutral-700 hover:bg-neutral-700 hover:border-neutral-600'
+            }`}
+          >
+            <span className="flex items-center gap-3">
+              <Boxes className={`w-5 h-5 flex-shrink-0 ${activeStatus === 'inventory' ? 'text-neutral-900' : 'text-green-400'}`} />
+              Live Inventory
+            </span>
+            {activeStatus !== 'inventory' && (
+              <span className="flex h-2 w-2 relative">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+              </span>
+            )}
+          </button>
+
+          <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-4 mb-2">Orders & Analytics</p>
+
           {NAV_ITEMS.map(s => {
             const isAnalytics = s === 'analytics';
-            const isInventory = s === 'inventory';
-            const Icon  = isInventory ? Boxes : isAnalytics ? BarChart2 : (STATUS_CONFIG[s]?.icon || Inbox);
-            const label = isInventory ? 'Inventory' : isAnalytics ? 'Analytics' : s === 'all' ? 'All Orders' : STATUS_CONFIG[s]?.label;
+            const Icon  = isAnalytics ? BarChart2 : (STATUS_CONFIG[s]?.icon || Inbox);
+            const label = isAnalytics ? 'Analytics' : s === 'all' ? 'All Orders' : STATUS_CONFIG[s]?.label;
             const count = s === 'all'
               ? Object.values(allCounts).reduce((a, b) => a + b, 0)
-              : isAnalytics || isInventory ? null
+              : isAnalytics ? null
               : (allCounts[s] || 0);
             const active = activeStatus === s;
             return (
