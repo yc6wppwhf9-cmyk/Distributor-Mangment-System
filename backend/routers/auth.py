@@ -165,7 +165,7 @@ async def forgot_password(request: Request, body: ForgotPasswordRequest):
 
     frontend_url = os.environ.get("FRONTEND_URL", "https://prioritybags.com")
     reset_link = f"{frontend_url}/reset-password?token={token}"
-    sender_email = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+    sender_email = os.environ.get("NOREPLY_EMAIL") or os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
 
     if resend.api_key and sender_email:
         try:
