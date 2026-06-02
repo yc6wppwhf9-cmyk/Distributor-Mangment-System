@@ -3814,7 +3814,7 @@ async def get_advanced_analytics(
 # Stats for dashboard
 @api_router.get("/stats")
 async def get_stats(current_user: User = Depends(get_current_user)):
-    if current_user.role == "admin":
+    if current_user.role in ["admin", "super_admin"]:
         total_orders = await db.orders.count_documents({})
         total_products = await db.products.count_documents({})
         total_distributors = await db.users.count_documents({"role": "distributor"})
