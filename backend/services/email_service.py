@@ -9,7 +9,7 @@ import resend
 from ..database import db
 from ..models import Product, Order
 from ..services.pdf_service import _generate_order_pdf_bytes
-from interakt_service import interakt_service
+from ..interakt_service import interakt_service
 
 
 async def send_order_email(order: Order, admin_email: str, cc_email: str = None):

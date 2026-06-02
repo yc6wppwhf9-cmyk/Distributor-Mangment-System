@@ -28,7 +28,7 @@ router = APIRouter()
 
 async def notify_registered_distributors_restock(product_id: str, product_name: str, stock_qty: int, price: float):
     """Send restock WhatsApp only to distributors who clicked Notify Me for this product."""
-    from interakt_service import interakt_service
+    from ..interakt_service import interakt_service
     try:
         registrations = await db.stock_notifications.find(
             {"product_id": product_id},

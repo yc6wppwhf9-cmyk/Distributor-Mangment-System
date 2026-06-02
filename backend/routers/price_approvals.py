@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from ..database import db
 from ..models import PriceApproval, PriceApprovalCreate, PriceApprovalDecision, User
 from ..dependencies import get_management_user, get_sales_user
-from interakt_service import interakt_service
+from ..interakt_service import interakt_service
 
 router = APIRouter()
 

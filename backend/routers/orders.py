@@ -16,7 +16,7 @@ from ..dependencies import get_current_user, get_admin_user, get_ops_user
 from ..config import UPLOAD_DIR
 from ..services.email_service import send_order_email
 from ..services.pdf_service import _generate_order_pdf_bytes
-from interakt_service import interakt_service
+from ..interakt_service import interakt_service
 
 router = APIRouter()
 

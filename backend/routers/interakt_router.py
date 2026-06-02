@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Body
 from ..database import db
 from ..models import InteraktBroadcast, User
 from ..dependencies import get_admin_user
-from interakt_service import interakt_service
+from ..interakt_service import interakt_service
 
 router = APIRouter()
 

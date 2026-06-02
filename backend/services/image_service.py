@@ -9,7 +9,7 @@ import cloudinary.uploader
 
 from ..config import UPLOAD_DIR
 from ..database import db
-from interakt_service import interakt_service
+from ..interakt_service import interakt_service
 
 
 async def resolve_image_path(path_str):
