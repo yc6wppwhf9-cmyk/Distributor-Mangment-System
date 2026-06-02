@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Mail, ArrowLeft } from 'lucide-react';
 
 const Login = () => {
   const [username, setUsername] = useState('');
@@ -17,6 +18,10 @@ const Login = () => {
   const [tempUser, setTempUser] = useState(null);
   const [newPassword, setNewPassword] = useState({ new: '', confirm: '' });
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotLoading, setForgotLoading] = useState(false);
 
   const navigate = useNavigate();
 
@@ -66,6 +71,19 @@ const Login = () => {
       navigate('/management');
     } else {
       navigate('/');
+    }
+  };
+
+  const handleForgotPassword = async (e) => {
+    e.preventDefault();
+    setForgotLoading(true);
+    try {
+      await api.post('/auth/forgot-password', { identifier: forgotIdentifier });
+      setForgotSent(true);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Something went wrong. Please try again.');
+    } finally {
+      setForgotLoading(false);
     }
   };
 
@@ -144,7 +162,7 @@ const Login = () => {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={() => toast.info("Please contact support loaded at info@prioritybags.in to reset your password.")}
+                  onClick={() => { setShowForgotPassword(true); setForgotSent(false); setForgotIdentifier(''); }}
                   className="text-xs font-bold text-red-600 hover:text-red-700 dark:text-red-400 hover:underline"
                 >
                   Forgot password?
@@ -166,6 +184,67 @@ const Login = () => {
           </p>
         </div>
       </div>
+
+      {/* Forgot Password Dialog */}
+      <Dialog open={showForgotPassword} onOpenChange={(open) => { if (!forgotLoading) setShowForgotPassword(open); }}>
+        <DialogContent className="sm:max-w-[425px] rounded-3xl p-8 bg-white dark:bg-neutral-900 dark:border-neutral-800">
+          <DialogHeader className="mb-6">
+            <div className="bg-blue-50 dark:bg-blue-900/20 w-12 h-12 rounded-full flex items-center justify-center mb-4 text-blue-600 dark:text-blue-400">
+              <Mail className="h-6 w-6" />
+            </div>
+            <DialogTitle className="text-2xl font-bold text-neutral-900 dark:text-white">
+              {forgotSent ? 'Check your email' : 'Reset Password'}
+            </DialogTitle>
+            <DialogDescription className="text-neutral-500 dark:text-neutral-400">
+              {forgotSent
+                ? 'If an account exists for that username or email, we\'ve sent a reset link. Check your inbox (and spam folder).'
+                : 'Enter your username or email address and we\'ll send you a reset link.'}
+            </DialogDescription>
+          </DialogHeader>
+
+          {forgotSent ? (
+            <Button
+              className="w-full h-12 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl font-bold hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-all"
+              onClick={() => setShowForgotPassword(false)}
+            >
+              Back to Login
+            </Button>
+          ) : (
+            <form onSubmit={handleForgotPassword} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="forgot-identifier" className="text-neutral-700 dark:text-neutral-300">Username or Email</Label>
+                <Input
+                  id="forgot-identifier"
+                  type="text"
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  required
+                  placeholder="Enter your username or email"
+                  className="h-11 rounded-xl bg-white dark:bg-neutral-800 dark:border-neutral-700 dark:text-white"
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="flex-1 h-12 rounded-xl font-bold border-2 dark:border-neutral-700 dark:text-neutral-100"
+                  onClick={() => setShowForgotPassword(false)}
+                  disabled={forgotLoading}
+                >
+                  <ArrowLeft className="w-4 h-4 mr-2" /> Back
+                </Button>
+                <Button
+                  type="submit"
+                  className="flex-1 h-12 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl font-bold hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-all"
+                  disabled={forgotLoading || !forgotIdentifier.trim()}
+                >
+                  {forgotLoading ? 'Sending…' : 'Send Link'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showFirstLogin} onOpenChange={() => { }}>
         <DialogContent className="sm:max-w-[425px] rounded-3xl p-8 bg-white dark:bg-neutral-900 dark:border-neutral-800">

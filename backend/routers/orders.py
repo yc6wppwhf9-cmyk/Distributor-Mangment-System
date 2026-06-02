@@ -1,0 +1,961 @@
+import os
+import re
+import uuid
+import logging
+import asyncio
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, File, UploadFile, Form, Body, Request
+import cloudinary.uploader
+import resend
+
+from ..database import db
+from ..models import Order, OrderCreate, CartItem, User
+from ..dependencies import get_current_user, get_admin_user, get_ops_user
+from ..config import UPLOAD_DIR
+from ..services.email_service import send_order_email
+from ..services.pdf_service import _generate_order_pdf_bytes
+from interakt_service import interakt_service
+
+router = APIRouter()
+
+
+def get_moq_for_product(product: dict) -> int:
+    p_moq = product.get('moq')
+    if p_moq is not None:
+        try:
+            val = int(p_moq)
+            if val > 1:
+                return val
+        except (ValueError, TypeError):
+            pass
+    category = (product.get('category') or '').lower()
+    sub_category = (product.get('sub_category') or '').lower()
+    if 'laptop' in category or 'laptop' in sub_category:
+        return 45
+    if 'luggage' in category or 'luggage' in sub_category:
+        return 1
+    return 60
+
+
+def send_interakt_notification(notification_type: str, data: dict):
+    """
+    Sends WhatsApp notifications via Interakt.
+    """
+    try:
+        phone = data.get('user_phone')
+
+        if notification_type == 'order_placed':
+            # 1. Send Confirmation to User
+            if phone:
+                interakt_service.send_order_confirmation(
+                    phone=phone,
+                    customer_name=data.get('user_name', 'Distributor'),
+                    order_id=data.get('order_number'),
+                    item_list=data.get('item_list'),
+                    total_qty=data.get('total_qty'),
+                    amount=data.get('amount')
+                )
+
+            # 2. Send Alert to Admin
+            interakt_service.send_admin_order_alert(
+                user_name=data.get('user_name', 'Distributor'),
+                product_names=data.get('product_names', data.get('item_list', 'N/A')),
+                total_qty=data.get('total_qty'),
+                amount=data.get('amount')
+            )
+
+        elif notification_type == 'status_update':
+            # Only send to distributor, not admin
+            if not phone:
+                logging.warning("No distributor phone for status update. Skipping WhatsApp.")
+                return
+            interakt_service.send_order_status_update(
+                phone=phone,
+                order_number=data.get('order_number'),
+                status=data.get('status', 'Updated')
+            )
+
+        elif notification_type == 'new_launch':
+            interakt_service.send_new_product_launch(
+                phone=phone,
+                product_name=data.get('product_name'),
+                category=data.get('category')
+            )
+
+        elif notification_type == 'offer':
+            # Interakt uses template for offers too
+            interakt_service.send_template_message(
+                phone=phone,
+                template_name="special_offer",
+                body_values=[data.get('offer_title', 'Offer'), data.get('offer_details', '')]
+            )
+    except Exception as e:
+        logging.error(f"Interakt Service Error: {e}")
+
+
+async def send_order_whatsapp_with_pdf(order: Order, wa_data: dict):
+    """
+    Combined background task: generate order PDF, upload to Cloudinary,
+    then send the order confirmation WhatsApp message with the PDF attached.
+    Falls back to sending the text-only confirmation if PDF upload fails.
+    """
+    phone = wa_data.get('user_phone')
+    pdf_url = None
+
+    # Try to generate and upload PDF
+    if os.environ.get('CLOUDINARY_API_KEY') and os.environ.get('INTERAKT_API_KEY'):
+        try:
+            distributor = await db.users.find_one({"id": order.user_id})
+            dist_phone = distributor.get('phone', 'N/A') if distributor else 'N/A'
+            dist_gst = distributor.get('gst_number', 'N/A') if distributor else 'N/A'
+
+            consolidated_items = {}
+            for item in order.items:
+                pid = item.product_id if hasattr(item, 'product_id') else item.get('product_id', '')
+                qty = item.quantity if hasattr(item, 'quantity') else item.get('quantity', 0)
+                price = item.price if hasattr(item, 'price') else item.get('price', 0)
+                if pid not in consolidated_items:
+                    prod = await db.products.find_one({"id": pid})
+                    p_name = prod.get('name', 'Unknown Product') if prod else pid
+                    consolidated_items[pid] = {'name': p_name, 'quantity': 0, 'rate': price, 'amount': 0}
+                consolidated_items[pid]['quantity'] += qty
+                consolidated_items[pid]['amount'] += qty * price
+
+            pdf_bytes = _generate_order_pdf_bytes(
+                order_number=order.order_number,
+                user_name=order.user_name,
+                user_email=order.user_email,
+                dist_phone=dist_phone,
+                dist_gst=dist_gst,
+                shipping_address=order.shipping_address,
+                total_amount=order.total_amount,
+                final_items_list=list(consolidated_items.values())
+            )
+
+            if pdf_bytes:
+                loop = asyncio.get_event_loop()
+                def _upload():
+                    import io as _io
+                    return cloudinary.uploader.upload(
+                        _io.BytesIO(pdf_bytes),
+                        resource_type="raw",
+                        folder="priority_bags_order_pdfs",
+                        public_id=f"Order_{order.order_number}_Summary",
+                        format="pdf"
+                    )
+                result = await loop.run_in_executor(None, _upload)
+                pdf_url = result.get("secure_url")
+                if pdf_url:
+                    logging.info(f"PDF uploaded: {pdf_url}")
+        except Exception as e:
+            logging.error(f"PDF generation/upload failed, sending text-only confirmation: {e}")
+
+    # Send order confirmation to distributor (with PDF if available)
+    try:
+        if phone:
+            interakt_service.send_order_confirmation(
+                phone=phone,
+                customer_name=wa_data.get('user_name', 'Distributor'),
+                order_id=wa_data.get('order_number'),
+                item_list=wa_data.get('item_list'),
+                total_qty=wa_data.get('total_qty'),
+                amount=wa_data.get('amount'),
+                pdf_url=pdf_url
+            )
+
+        # Admin alert (text only)
+        interakt_service.send_admin_order_alert(
+            user_name=wa_data.get('user_name', 'Distributor'),
+            product_names=wa_data.get('product_names', wa_data.get('item_list', 'N/A')),
+            total_qty=wa_data.get('total_qty'),
+            amount=wa_data.get('amount'),
+            phone=wa_data.get('salesperson_phone')  # Will fallback to admin if None
+        )
+    except Exception as e:
+        logging.error(f"send_order_whatsapp_with_pdf notification failed: {e}")
+
+
+async def send_status_update_email(order, new_status):
+    logging.info(f"Attempting to send status update email for Order #{order.get('order_number')} via Resend")
+
+    sender_email = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+
+    if not resend.api_key:
+        logging.warning("Resend not configured (Missing RESEND_API_KEY). Status email not sent.")
+        return
+
+    try:
+        status_msg = {
+            'confirmed': 'Your order has been confirmed and is being processed by our team.',
+            'shipped': 'Great news! Your order has been dispatched and is on its way to you.',
+            'delivered': 'Your order has been successfully delivered. Thank you for choosing Priority Bags!',
+            'cancelled': 'Your order has been cancelled as per request or system update.'
+        }.get(new_status, f"Your order status has been updated to: {new_status}")
+
+        html_content = f"""
+        <html>
+        <body style="margin: 0; padding: 0; background-color: #f8fafc; font-family: sans-serif;">
+            <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc;">
+                <tr>
+                    <td align="center" style="padding: 40px 0;">
+                        <table border="0" cellpadding="0" cellspacing="0" width="600" style="background-color: #ffffff; border-radius: 8px; border: 1px solid #e2e8f0; overflow: hidden;">
+                            <tr>
+                                <td align="center" style="background-color: #0f172a; padding: 40px;">
+                                    <h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 900; text-transform: uppercase;">Order Update</h1>
+                                    <p style="color: #94a3b8; margin: 8px 0 0 0; font-weight: 600;">Order #{order.get('order_number')}</p>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style="padding: 40px;">
+                                    <h2 style="color: #0f172a;">Hi {order.get('user_name')},</h2>
+                                    <p style="color: #475569; font-size: 16px; line-height: 1.6;">{status_msg}</p>
+                                    <div style="margin-top: 32px; background-color: #f1f5f9; padding: 24px; border-radius: 8px;">
+                                        <p style="margin: 0; color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase;">Current Status</p>
+                                        <p style="margin: 4px 0 0 0; color: #0f172a; font-size: 20px; font-weight: 800; text-transform: uppercase;">{new_status}</p>
+                                    </div>
+                                    <p style="color: #64748b; font-size: 14px; margin-top: 32px; font-style: italic;">You can view your history in the dashboard.</p>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+            </table>
+        </body>
+        </html>
+        """
+
+        resend.Emails.send({
+            "from": sender_email,
+            "to": order.get('user_email'),
+            "subject": f"Update for Order #{order.get('order_number')} - Priority Bags",
+            "html": html_content
+        })
+        logging.info(f"   Status update email sent to {order.get('user_email')} via Resend")
+    except Exception as e:
+        logging.error(f"   Resend Error for status update: {e}")
+
+
+async def send_order_edit_email(order, remark, editor_role, recipient_email):
+    """Sends an email when an order is modified (e.g., by Warehouse)."""
+    if not resend.api_key:
+        return
+
+    sender_email = "Rateapproval@prioritybags.com"
+    order_number = order.get('order_number')
+    distributor_name = order.get('user_name', 'Valued Distributor')
+
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+        <div style="max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+            <div style="background-color: #f59e0b; color: #fff; padding: 20px; text-align: center;">
+                <h1 style="margin: 0; font-size: 24px;">Order Modification Alert</h1>
+            </div>
+            <div style="padding: 30px;">
+                <p>Hello {distributor_name},</p>
+                <p>Please note that items in your order <strong>#{order_number}</strong> have been modified by the <strong>{editor_role} team</strong> due to stock availability.</p>
+
+                <div style="background-color: #fffbeb; border: 1px solid #fde68a; padding: 15px; border-radius: 6px; margin: 20px 0;">
+                    <p style="margin: 0; font-size: 14px; color: #b45309; font-weight: bold;">Warehouse Remark:</p>
+                    <p style="margin: 5px 0 0 0; font-size: 16px; color: #92400e;">{remark}</p>
+                </div>
+
+                <p>This change was made to ensure the rest of your shipment is dispatched without delay. If you have any concerns regarding this modification, please contact your sales representative.</p>
+
+                <p style="margin-top: 30px;">Best regards,<br><strong>Priority Bags Team</strong></p>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+
+    try:
+        resend.Emails.send({
+            "from": sender_email,
+            "to": recipient_email,
+            "subject": f"Order Update #{order_number} - Priority Bags",
+            "html": html_content
+        })
+        logging.info(f"Order edit email sent to {recipient_email}")
+    except Exception as e:
+        logging.error(f"Failed to send order edit email to {recipient_email}: {e}")
+
+
+async def send_shipment_email_with_lr(order, lr_no, recipient_email):
+    """Sends a detailed shipment email including LR number."""
+    if not resend.api_key:
+        return
+
+    sender_email = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+    order_number = order.get('order_number')
+    distributor_name = order.get('user_name', 'Valued Distributor')
+
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+        <div style="max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+            <div style="background-color: #000; color: #fff; padding: 20px; text-align: center;">
+                <h1 style="margin: 0; font-size: 24px;">Order Dispatched!</h1>
+            </div>
+            <div style="padding: 30px;">
+                <p>Hello {distributor_name},</p>
+                <p>Great news! Your order <strong>#{order_number}</strong> has been dispatched from our warehouse.</p>
+
+                <div style="background-color: #f8fafc; border: 1px dashed #cbd5e1; padding: 15px; border-radius: 6px; margin: 20px 0;">
+                    <p style="margin: 0; font-size: 14px; color: #64748b;">Tracking Information:</p>
+                    <p style="margin: 5px 0 0 0; font-size: 18px; font-weight: bold; color: #0f172a;">LR Number: {lr_no}</p>
+                </div>
+
+                <p>If you have any questions, please contact your sales representative.</p>
+
+                <p style="margin-top: 30px;">Thank you for your business!<br><strong>Priority Bags Team</strong></p>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+
+    try:
+        resend.Emails.send({
+            "from": sender_email,
+            "to": recipient_email,
+            "subject": f"Dispatch Alert: Order #{order_number} (LR: {lr_no})",
+            "html": html_content
+        })
+        logging.info(f"Shipment email sent to {recipient_email}")
+    except Exception as e:
+        logging.error(f"Failed to send shipment email to {recipient_email}: {e}")
+
+
+@router.post("/orders", response_model=Order)
+async def create_order(
+    order_data: OrderCreate,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user)
+):
+    # 1. Verification Phase: Check all stock levels and MOQ first
+    for item in order_data.items:
+        product = await db.products.find_one({"id": item.product_id})
+        if not product:
+            raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
+
+        # MOQ Check
+        moq = get_moq_for_product(product)
+        if item.quantity < moq:
+            logging.warning(f"Checkout Blocked: Product {product.get('id')} requires MOQ {moq}, but user requested {item.quantity}")
+            raise HTTPException(status_code=400, detail=f"Minimum order for {product.get('name')} is {moq} units")
+
+        if product.get('stock', 0) < item.quantity:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient stock for {product.get('name', 'Product')}. Available: {product.get('stock')}, Requested: {item.quantity}"
+            )
+
+    # 2. Execution Phase
+    order_count = await db.orders.count_documents({}) + 1
+    # Calculate Financial Year (FY)
+    now = datetime.now(timezone.utc)
+    # FY starts in April. If month is 1-3, year is (current-1 to current). Else (current to current+1)
+    if now.month <= 3:
+        fy = f"{str(now.year-1)[-2:]}-{str(now.year)[-2:]}"
+    else:
+        fy = f"{str(now.year)[-2:]}-{str(now.year+1)[-2:]}"
+
+    order_number = f"HS/{order_count:06d}/{fy}"
+    total_amount = round(order_data.total_amount)
+
+    final_items = []
+
+    for item in order_data.items:
+        # Fetch fresh product data again to be sure
+        product = await db.products.find_one({"id": item.product_id})
+
+        # Handle NO COLORS (Simple Product)
+        if not product or not product.get('colors'):
+            result = await db.products.update_one(
+                {"id": item.product_id, "stock": {"$gte": item.quantity}},
+                {"$inc": {"stock": -item.quantity}}
+            )
+
+            if result.modified_count == 0:
+                raise HTTPException(status_code=400, detail=f"Failed to secure stock for {product.get('name')}. Please try again.")
+
+            item_dump = item.model_dump()
+            # If color was generic 'Standard', ensure it's recorded
+            if not item_dump.get('color'): item_dump['color'] = 'Standard'
+            final_items.append(item_dump)
+            continue
+
+        # Handle COLORS (Balanced Assortment Logic)
+        colors = product.get('colors', [])
+        n_colors = len(colors)
+        if n_colors == 0:  # Should not happen if check passed
+            continue
+
+        base_qty = item.quantity // n_colors
+        remainder = item.quantity % n_colors
+
+        for idx, col in enumerate(colors):
+            qty_to_take = base_qty + (1 if idx < remainder else 0)
+            if qty_to_take == 0: continue
+
+            # Atomic Update with Condition
+            try:
+                result = await db.products.update_one(
+                    {"id": item.product_id, "stock": {"$gte": qty_to_take}},
+                    {
+                        "$inc": {
+                            "stock": -qty_to_take,
+                            "colors.$[elem].stock": -qty_to_take
+                        }
+                    },
+                    array_filters=[{"elem.name": col['name']}]
+                )
+
+                if result.modified_count == 0:
+                    # Critical failure - stock changed mid-process
+                    logging.error(f"Race condition hit for {product.get('name')} color {col['name']}")
+                    raise HTTPException(status_code=400, detail=f"Stock updated while processing. Please retry order.")
+
+                final_items.append({
+                    "product_id": item.product_id,
+                    "quantity": qty_to_take,
+                    "color": col['name'],
+                    "price": item.price
+                })
+
+            except Exception as e:
+                logging.error(f"Stock update failed: {e}")
+                raise HTTPException(status_code=500, detail="Order processing failed due to system error.")
+
+    # 3. Finalize Order
+    target_user = current_user
+    if order_data.user_id and current_user.role in ["admin", "sales"]:
+        # Proxy user logic
+        proxy_user = await db.users.find_one({"id": order_data.user_id})
+        if proxy_user:
+            target_user_dict = proxy_user
+            # Create a temporary User object for the order
+            target_user = User(**target_user_dict)
+        else:
+            logging.warning(f"Proxy user {order_data.user_id} not found, falling back to current user")
+
+    order = Order(
+        order_number=order_number,
+        user_id=target_user.id,
+        user_email=target_user.email,
+        user_name=target_user.name,
+        total_amount=total_amount,
+        shipping_address=order_data.shipping_address,
+        items=final_items,
+        is_punched=False,
+        created_at=datetime.now(timezone.utc)
+    )
+
+    doc = order.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    await db.orders.insert_one(doc)
+
+    # Clear cart
+    await db.carts.update_one(
+        {"user_id": current_user.id},
+        {"$set": {"items": [], "updated_at": datetime.now(timezone.utc).isoformat()}}
+    )
+
+    # 1. Email notification
+    salesperson_email = None
+    salesperson_phone = None
+
+    # Look up assigned salesperson via salesperson_id on the distributor record
+    dist_record = await db.users.find_one({"id": target_user.id})
+    sp_id = dist_record.get('salesperson_id') if dist_record else None
+    if sp_id:
+        sp = await db.users.find_one({"id": sp_id, "role": "sales"})
+        if sp:
+            salesperson_email = sp.get('email')
+            salesperson_phone = sp.get('phone')
+
+    admin_email = os.environ.get('ADMIN_EMAIL') or os.environ.get('SENDGRID_TO_EMAIL')
+    # Primary: assigned salesperson; always CC admin so nothing is missed
+    primary_notif_email = salesperson_email or admin_email
+    cc_email = admin_email if salesperson_email and salesperson_email != admin_email else None
+    background_tasks.add_task(send_order_email, order, primary_notif_email, cc_email)
+
+    # Gather data needed for WhatsApp notification
+    dist_phone = order_data.shipping_address.get('phone')
+    if not dist_phone:
+        dist_user = await db.users.find_one({"id": current_user.id})
+        if dist_user: dist_phone = dist_user.get('phone')
+
+    try:
+        item_list = "\n".join([f"- {item.product_name} (Qty: {item.quantity})" for item in order_data.items])
+        total_qty = sum([item.quantity for item in order_data.items])
+    except:
+        item_list = "- Priority Bags Order"
+        total_qty = "Multiple"
+
+    try:
+        product_names = ", ".join([item.product_name for item in order_data.items])
+    except:
+        product_names = "Priority Bags Order"
+
+    wa_data = {
+        'order_number': order_number,
+        'amount': total_amount,
+        'user_name': current_user.name,
+        'user_phone': dist_phone,
+        'item_list': item_list,
+        'product_names': product_names,
+        'total_qty': total_qty,
+        'salesperson_phone': salesperson_phone
+    }
+    # Single background task: generate PDF -> upload -> send confirmation with PDF attached
+    background_tasks.add_task(send_order_whatsapp_with_pdf, order, wa_data)
+
+    return order
+
+
+@router.get("/orders", response_model=List[Order])
+async def get_orders(
+    current_user: User = Depends(get_current_user),
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    page: int = 1,
+    limit: int = 50
+):
+    query = {}
+    if current_user.role == "distributor":
+        query['user_id'] = current_user.id
+    elif current_user.role == "sales":
+        my_distributors = await db.users.find(
+            {"role": "distributor", "salesperson_id": current_user.id},
+            {"_id": 0, "id": 1}
+        ).to_list(1000)
+        dist_ids = [d["id"] for d in my_distributors]
+        query['user_id'] = {"$in": dist_ids}
+
+    if status:
+        query['status'] = status
+
+    if search:
+        if len(search) > 100:
+            raise HTTPException(status_code=400, detail="Search query too long")
+        safe_search = re.escape(search)
+        query["$or"] = [
+            {"order_number": {"$regex": safe_search, "$options": "i"}},
+            {"user_name": {"$regex": safe_search, "$options": "i"}},
+            {"user_email": {"$regex": safe_search, "$options": "i"}}
+        ]
+
+    skip = (page - 1) * limit
+    orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
+    for order in orders:
+        if isinstance(order['created_at'], str):
+            order['created_at'] = datetime.fromisoformat(order['created_at'])
+    return orders
+
+
+@router.get("/orders/{order_id}", response_model=Order)
+async def get_order(order_id: str, current_user: User = Depends(get_current_user)):
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if current_user.role == "distributor" and order['user_id'] != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if isinstance(order['created_at'], str):
+        order['created_at'] = datetime.fromisoformat(order['created_at'])
+    return Order(**order)
+
+
+@router.put("/orders/{order_id}/status")
+async def update_order_status(
+    order_id: str,
+    background_tasks: BackgroundTasks,
+    status: Optional[str] = None,
+    total_amount: Optional[float] = None,
+    current_user: User = Depends(get_ops_user)
+):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    # Warehouse: can only ship confirmed orders
+    WAREHOUSE_ALLOWED_STATUSES = {"shipped"}
+    if current_user.role == "warehouse":
+        if status and status not in WAREHOUSE_ALLOWED_STATUSES:
+            raise HTTPException(status_code=403, detail=f"Warehouse can only set status to: {', '.join(WAREHOUSE_ALLOWED_STATUSES)}")
+        if total_amount is not None:
+            raise HTTPException(status_code=403, detail="Warehouse cannot modify order amount")
+        if order.get('status') != 'confirmed':
+            raise HTTPException(status_code=403, detail="Warehouse can only ship confirmed orders")
+
+    # Sales: can only confirm processing orders
+    SALES_ALLOWED_STATUSES = {"confirmed"}
+    if current_user.role == "sales":
+        if status and status not in SALES_ALLOWED_STATUSES:
+            raise HTTPException(status_code=403, detail="Sales can only confirm orders")
+        if total_amount is not None:
+            raise HTTPException(status_code=403, detail="Sales cannot modify order amount")
+        if order.get('status') != 'processing':
+            raise HTTPException(status_code=403, detail="Sales can only confirm processing orders")
+
+    old_status = order.get('status')
+    update_data = {}
+    if status:
+        if status == "confirmed":
+            pending_approval = await db.price_approvals.find_one({"order_id": order_id, "status": "processing"})
+            if pending_approval:
+                raise HTTPException(status_code=400, detail="Order cannot be confirmed while a price approval is pending.")
+        update_data['status'] = status
+    if total_amount is not None:
+        update_data['total_amount'] = round(total_amount)
+
+    if not update_data:
+        return {"message": "No changes requested"}
+
+    # AUTO-PUNCH: confirmed = entering ERP pipeline, shipped = definitely in ERP
+    if status in ('confirmed', 'shipped'):
+        update_data['is_punched'] = True
+
+    await db.orders.update_one({"id": order_id}, {"$set": update_data})
+
+    # If cancelled, restore stock
+    if status == 'cancelled' and old_status != 'cancelled':
+        for item in order.get('items', []):
+            await db.products.update_one(
+                {"id": item['product_id']},
+                {
+                    "$inc": {
+                        "stock": item['quantity'],
+                        "colors.$[elem].stock": item['quantity']
+                    }
+                },
+                array_filters=[{"elem.name": item['color']}]
+            )
+
+    # Send status update notifications to distributor (non-blocking)
+    if status and status != old_status:
+        background_tasks.add_task(send_status_update_email, order, status)
+
+        distributor = await db.users.find_one({"id": order['user_id']})
+        dist_phone = (distributor.get('phone') if distributor else None) \
+                     or order.get('shipping_address', {}).get('phone')
+        order_number = order['order_number']
+
+        def try_send_status_wa():
+            try:
+                if not dist_phone:
+                    logging.warning(f"No phone found for distributor on Order #{order_number} - WhatsApp status skipped")
+                    return
+                send_interakt_notification('status_update', {
+                    'user_phone': dist_phone,
+                    'order_number': order_number,
+                    'status': status
+                })
+                logging.info(f"Interakt status update sent for Order #{order_number}")
+            except Exception as e:
+                logging.error(f"Failed to send WhatsApp status notification: {e}")
+
+        background_tasks.add_task(try_send_status_wa)
+
+        if status == 'confirmed':
+            def try_send_warehouse_wa():
+                try:
+                    items = order.get('items', [])
+                    item_summary = ', '.join(
+                        f"{i.get('product_name', 'Item')} x{i.get('quantity', 0)}"
+                        for i in items[:3]
+                    )
+                    if len(items) > 3:
+                        item_summary += f" +{len(items) - 3} more"
+                    interakt_service.send_warehouse_alert(
+                        order_number=order_number,
+                        distributor_name=order.get('user_name', 'Distributor'),
+                        item_summary=item_summary,
+                        total_amount=f"{round(order.get('total_amount', 0)):,}"
+                    )
+                    logging.info(f"Warehouse WhatsApp alert sent for Order #{order_number}")
+                except Exception as e:
+                    logging.error(f"Failed to send warehouse WhatsApp alert: {e}")
+
+            background_tasks.add_task(try_send_warehouse_wa)
+
+    return {"message": f"Order updated successfully. Status: {status or old_status}"}
+
+
+@router.post("/orders/{order_id}/ship")
+async def ship_order_with_lr(
+    order_id: str,
+    background_tasks: BackgroundTasks,
+    lr_no: str = Form(...),
+    notes: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+    current_user: User = Depends(get_ops_user)
+):
+    if current_user.role not in ["warehouse", "admin", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Only warehouse can ship orders")
+
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if current_user.role == "warehouse" and order.get("status") != "confirmed":
+        raise HTTPException(status_code=403, detail="Warehouse can only ship confirmed orders")
+
+    lr_document_url = None
+    if file and file.filename:
+        content = await file.read()
+        if os.environ.get('CLOUDINARY_API_KEY'):
+            try:
+                loop = asyncio.get_event_loop()
+                def _upload_lr():
+                    return cloudinary.uploader.upload(
+                        content,
+                        folder="priority_bags_lr",
+                        resource_type="auto"
+                    )
+                result = await loop.run_in_executor(None, _upload_lr)
+                lr_document_url = result.get("secure_url")
+            except Exception as e:
+                logging.error(f"LR upload to Cloudinary failed: {e}")
+
+        if not lr_document_url:
+            ext = os.path.splitext(file.filename)[1] or ".pdf"
+            fname = f"{uuid.uuid4()}{ext}"
+            fpath = UPLOAD_DIR / fname
+            with open(fpath, "wb") as fw:
+                fw.write(content)
+            lr_document_url = f"/uploads/{fname}"
+
+    update_data = {
+        "status": "shipped",
+        "lr_no": lr_no,
+        "shipped_at": datetime.now(timezone.utc),
+    }
+    if notes:
+        update_data["warehouse_notes"] = notes
+    if lr_document_url:
+        update_data["lr_document_url"] = lr_document_url
+
+    old_status = order.get("status")
+    await db.orders.update_one({"id": order_id}, {"$set": update_data})
+
+    if old_status != "shipped":
+        background_tasks.add_task(send_status_update_email, order, "shipped")
+        distributor = await db.users.find_one({"id": order["user_id"]})
+        dist_phone = (distributor.get("phone") if distributor else None) \
+                     or order.get("shipping_address", {}).get("phone")
+        order_number = order["order_number"]
+
+        async def try_send_ship_notif():
+            try:
+                # 1. WhatsApp to distributor
+                if dist_phone:
+                    interakt_service.send_shipment_with_lr(dist_phone, order_number, lr_no, "distributor")
+
+                # 2. Notify assigned salesperson via salesperson_id
+                sp_id = distributor.get("salesperson_id") if distributor else None
+                sr = await db.users.find_one({"id": sp_id, "role": "sales"}) if sp_id else None
+                if sr:
+                    if sr.get("phone"):
+                        interakt_service.send_shipment_with_lr(sr["phone"], order_number, lr_no, "sales")
+                    if sr.get("email"):
+                        background_tasks.add_task(send_shipment_email_with_lr, order, lr_no, sr["email"])
+                else:
+                    logging.warning(f"No assigned salesperson for Order #{order_number} - skipping sales alerts")
+
+                # 3. Email to distributor with LR
+                if order.get("user_email"):
+                    background_tasks.add_task(send_shipment_email_with_lr, order, lr_no, order["user_email"])
+
+            except Exception as e:
+                logging.error(f"Shipment notifications failed: {e}", exc_info=True)
+
+        background_tasks.add_task(try_send_ship_notif)
+
+    return {"message": "Order shipped", "lr_no": lr_no, "lr_document_url": lr_document_url}
+
+
+@router.put("/orders/{order_id}/notes")
+async def update_order_notes(
+    order_id: str,
+    notes: str = Body(..., embed=True),
+    current_user: User = Depends(get_ops_user)
+):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    await db.orders.update_one({"id": order_id}, {"$set": {"warehouse_notes": notes}})
+    return {"message": "Notes updated"}
+
+
+@router.put("/orders/{order_id}/items/quantity")
+async def update_order_item_qty(
+    order_id: str,
+    product_id: str = Body(...),
+    color: str = Body(...),
+    quantity: int = Body(...),
+    remark: Optional[str] = Body(None),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+    current_user: User = Depends(get_ops_user)
+):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if current_user.role == "warehouse" and order.get("status") not in ["confirmed"]:
+        raise HTTPException(status_code=403, detail="Warehouse can only edit confirmed orders")
+
+    items = order.get('items', [])
+    updated = False
+    old_qty = 0
+
+    for item in items:
+        if item.get('product_id') == product_id and item.get('color') == color:
+            old_qty = item['quantity']
+            item['quantity'] = quantity
+            updated = True
+            break
+
+    if not updated:
+        raise HTTPException(status_code=404, detail="Item not found in order")
+
+    diff = quantity - old_qty
+    if diff == 0:
+        return {"message": "No change in quantity"}
+
+    new_total = sum(i.get('price', 0) * i.get('quantity', 0) for i in items)
+
+    update_payload: dict = {"items": items, "total_amount": new_total}
+
+    if remark:
+        remark_entry = {
+            "text": remark,
+            "by": current_user.name,
+            "at": datetime.now(timezone.utc).isoformat(),
+            "product_id": product_id,
+            "color": color,
+            "old_qty": old_qty,
+            "new_qty": quantity,
+        }
+        update_payload["$push"] = {"item_edit_remarks": remark_entry}  # type: ignore
+
+    # Separate $set and $push for MongoDB
+    set_payload = {k: v for k, v in update_payload.items() if k != "$push"}
+    push_payload = update_payload.get("$push")
+
+    mongo_update: dict = {"$set": set_payload}
+    if push_payload:
+        mongo_update["$push"] = push_payload  # type: ignore
+
+    await db.orders.update_one({"id": order_id}, mongo_update)
+
+    if order.get('status') not in ['cancelled', 'delivered']:
+        await db.products.update_one(
+            {"id": product_id},
+            {
+                "$inc": {
+                    "stock": -diff,
+                    "colors.$[elem].stock": -diff
+                }
+            },
+            array_filters=[{"elem.name": color}]
+        )
+
+    # WhatsApp Notifications
+    if remark:
+        # 1. Notify Distributor
+        user = await db.users.find_one({"id": order["user_id"]})
+        if user and user.get("phone"):
+            interakt_service.send_order_edit_remark(
+                phone=user["phone"],
+                order_number=order["order_number"],
+                remark=remark,
+                editor_role=current_user.role
+            )
+
+            # 2. Notify Sales Reps in the same City Coverage
+            if user.get("city"):
+                dist_city = user["city"].strip()
+                all_sales = await db.users.find({"role": "sales"}).to_list(length=1000)
+                for sr in all_sales:
+                    sr_coverage = [z.strip().lower() for z in sr.get("zone", "").split(",")]
+                    if dist_city.lower() in sr_coverage and sr.get("phone"):
+                        interakt_service.send_order_edit_remark(
+                            phone=sr["phone"],
+                            order_number=order["order_number"],
+                            remark=remark,
+                            editor_role=current_user.role
+                        )
+                        # Email
+                        if sr.get("email"):
+                            background_tasks.add_task(send_order_edit_email, order, remark, current_user.role, sr["email"])
+
+                # 3. Email to Distributor
+                if user.get("email"):
+                    background_tasks.add_task(send_order_edit_email, order, remark, current_user.role, user["email"])
+
+    return {"message": "Quantity updated", "new_total": new_total}
+
+
+@router.put("/orders/{order_id}/punch")
+async def toggle_order_punch(
+    order_id: str,
+    is_punched: bool = Body(embed=True),
+    current_user: User = Depends(get_admin_user)
+):
+    result = await db.orders.update_one(
+        {"id": order_id},
+        {"$set": {"is_punched": is_punched}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return {"message": "Order punch status updated", "is_punched": is_punched}
+
+
+@router.put("/orders/{order_id}/cancel")
+async def cancel_order(order_id: str, current_user: User = Depends(get_current_user)):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if current_user.role not in ["admin", "super_admin", "sales"] and order['user_id'] != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if order.get('status') == 'shipped':
+        raise HTTPException(status_code=400, detail="Shipped orders cannot be cancelled")
+
+    if current_user.role == "sales" and order.get('status') != 'processing':
+        raise HTTPException(status_code=400, detail="Sales can only cancel processing orders")
+
+    if order.get('status') == 'cancelled':
+        return {"message": "Order already cancelled"}
+
+    # Restore stock
+    for item in order.get('items', []):
+        await db.products.update_one(
+            {"id": item['product_id']},
+            {
+                "$inc": {
+                    "stock": item['quantity'],
+                    "colors.$[elem].stock": item['quantity']
+                }
+            },
+            array_filters=[{"elem.name": item['color']}]
+        )
+
+    await db.orders.update_one({"id": order_id}, {"$set": {"status": "cancelled"}})
+    return {"message": "Order cancelled successfully"}
+
+
+@router.delete("/orders/reset")
+async def reset_orders(current_user: User = Depends(get_admin_user)):
+    try:
+        await db.orders.delete_many({})
+        return {"message": "All orders deleted successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Reset failed: {str(e)}")

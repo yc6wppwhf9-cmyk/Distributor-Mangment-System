@@ -1,0 +1,995 @@
+import os
+import io
+import uuid
+import logging
+import math
+import re
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional
+
+import pandas as pd
+import pymongo
+
+from fastapi import APIRouter, HTTPException, Depends, Body, File, UploadFile
+
+from ..database import db
+from ..models import User
+from ..dependencies import get_current_user, get_admin_user, get_super_admin_user
+from ..config import cipher_suite, COLOR_CODE_MAP, COLOR_MAP, COMMON_COLORS, get_color_hex
+from ..dependencies import pwd_context
+
+router = APIRouter()
+
+
+@router.get("/stats")
+async def get_stats(current_user: User = Depends(get_current_user)):
+    if current_user.role == "admin":
+        total_orders = await db.orders.count_documents({})
+        total_products = await db.products.count_documents({})
+        total_distributors = await db.users.count_documents({"role": "distributor"})
+        processing_orders = await db.orders.count_documents({"status": "processing"})
+
+        # Calculate total revenue (Confirmed, Shipped) using Aggregation
+        pipeline = [
+            {"$match": {"status": {"$in": ["confirmed", "shipped"]}}},
+            {"$group": {"_id": None, "total": {"$sum": "$total_amount"}}}
+        ]
+        revenue_result = await db.orders.aggregate(pipeline).to_list(1)
+        total_revenue = revenue_result[0]['total'] if revenue_result else 0
+
+        return {
+            "total_orders": total_orders,
+            "total_products": total_products,
+            "total_distributors": total_distributors,
+            "processing_orders": processing_orders,
+            "total_revenue": total_revenue
+        }
+    else:
+        total_orders = await db.orders.count_documents({"user_id": current_user.id})
+        processing_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "processing"})
+
+        orders = await db.orders.find({"user_id": current_user.id, "status": {"$ne": "cancelled"}}, {"_id": 0, "total_amount": 1}).to_list(10000)
+        total_spent = sum(order.get('total_amount', 0) for order in orders)
+
+        return {
+            "total_orders": total_orders,
+            "processing_orders": processing_orders,
+            "total_spent": total_spent
+        }
+
+
+@router.get("/admin/users", response_model=List[User])
+async def get_users_by_role(role: str = "distributor", current_user: User = Depends(get_admin_user)):
+    users = await db.users.find({"role": role}, {"_id": 0, "hashed_password": 0}).to_list(1000)
+    processed = []
+    for u in users:
+        if isinstance(u.get('created_at'), str):
+            u['created_at'] = datetime.fromisoformat(u['created_at'])
+
+        if 'encrypted_password' in u:
+            try:
+                u['password_text'] = cipher_suite.decrypt(u['encrypted_password'].encode()).decode()
+            except Exception:
+                u['password_text'] = "***"
+
+        processed.append(User(**u))
+    return processed
+
+
+@router.get("/distributors", response_model=List[User])
+async def get_distributors(current_user: User = Depends(get_admin_user)):
+    # Keep this for backward compatibility or refactor to use get_users_by_role
+    return await get_users_by_role(role="distributor", current_user=current_user)
+
+
+@router.delete("/admin/users/{user_id}")
+async def delete_user(user_id: str, current_user: User = Depends(get_admin_user)):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    await db.users.delete_one({"id": user_id})
+    return {"message": "User deleted successfully"}
+
+
+@router.delete("/distributors/{user_id}")
+async def delete_distributor(user_id: str, current_user: User = Depends(get_admin_user)):
+    # Backward compatibility
+    return await delete_user(user_id, current_user)
+
+
+@router.put("/distributor-update/{user_id}")
+async def update_distributor(user_id: str, user_data: dict = Body(...), current_user: User = Depends(get_admin_user)):
+    try:
+        existing = await db.users.find_one({"id": user_id})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Distributor not found")
+
+        # Extract data from the dict more carefully
+        update_fields = {
+            "name": user_data.get("name"),
+            "email": user_data.get("email"),
+            "phone": user_data.get("phone"),
+            "address": user_data.get("address"),
+            "city": user_data.get("city"),
+            "state": user_data.get("state"),
+            "pincode": user_data.get("pincode"),
+            "zone": user_data.get("zone"),
+            "gst_number": user_data.get("gst_number"),
+            "salesperson_id": user_data.get("salesperson_id"),
+            "salesperson_name": user_data.get("salesperson_name"),
+        }
+
+        # Remove None values so we don't overwrite with null
+        update_fields = {k: v for k, v in update_fields.items() if v is not None}
+
+        # Handle password separately
+        password = user_data.get('password')
+        if password:
+            update_fields['hashed_password'] = pwd_context.hash(password)
+            update_fields['encrypted_password'] = cipher_suite.encrypt(password.encode()).decode()
+            update_fields['is_first_login'] = True
+
+        await db.users.update_one({"id": user_id}, {"$set": update_fields})
+        return {"message": "Distributor updated successfully"}
+    except Exception as e:
+        logging.error(f"Update failed for user {user_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+
+
+@router.delete("/admin/users/reset")
+async def reset_users_by_role(role: str = "distributor", current_user: User = Depends(get_admin_user)):
+    try:
+        await db.users.delete_many({"role": role})
+        return {"message": f"All users with role '{role}' deleted successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Reset failed: {str(e)}")
+
+
+@router.post("/distributors/import")
+async def import_distributors_excel(file: UploadFile = File(...), current_user: User = Depends(get_admin_user)):
+    try:
+        content = await file.read()
+        df = pd.read_excel(io.BytesIO(content))
+
+        # Flexibly find column names — strips spaces before comparing
+        cols = {str(c).strip().upper().replace(' ', ''): c for c in df.columns}
+        def get_col(options, default=None):
+            for opt in options:
+                key = opt.upper().replace(' ', '')
+                if key in cols:
+                    return cols[key]
+            return default
+
+        name_col = get_col(['PARTY', 'PARTYNAME', 'NAME', 'FULLNAME', 'DISTRIBUTORNAME'])
+        email_col = get_col(['EMAIL', 'EMAILADDRESS', 'CONTACTEMAIL'])
+        pass_col  = get_col(['PASSWORD', 'INITIALPASSWORD', 'LOGINPASSWORD'])
+        addr_col  = get_col(['ADDRESS', 'SHIPPINGADDRESS', 'STREET'])
+        city_col  = get_col(['LOCATION', 'CITY'])
+        state_col = get_col(['STATE'])
+        pin_col   = get_col(['PINCODE', 'ZIP', 'POSTALCODE', 'PIN'])
+        phone_col = get_col(['WHATSAPPNUMBER', 'WHATSAPP', 'PHONE', 'MOBILE', 'CONTACT'])
+        zone_col  = get_col(['ZONE', 'REGION'])
+        gst_col   = get_col(['GST', 'GSTNUMBER', 'GSTIN'])
+        sp_col    = get_col(['SALESREPRESENTATIVE', 'SALESREPRESENTATIVE', 'SALESPERSON', 'SALESREP', 'REPRESENTATIVE'])
+
+        if not name_col or not email_col:
+            raise HTTPException(status_code=400, detail="Excel must have 'Party' and 'Email' columns.")
+
+        # Load all salespersons once for fuzzy matching
+        all_sales = await db.users.find({"role": "sales"}, {"_id": 0, "id": 1, "name": 1}).to_list(200)
+
+        def fuzzy_match_sp(query: str):
+            """Match a salesperson by partial name, first-word, any-word, initials, or first+last initial."""
+            q = query.strip().lower()
+            if not q:
+                return None
+            for strategy in ['exact', 'starts_with', 'first_word', 'any_word', 'initials', 'first_last']:
+                for sp in all_sales:
+                    n = sp.get('name', '').lower()
+                    words = n.split()
+                    if not words:
+                        continue
+                    if strategy == 'exact' and n == q:
+                        return sp
+                    elif strategy == 'starts_with' and n.startswith(q):
+                        return sp
+                    elif strategy == 'first_word' and words[0].startswith(q):
+                        return sp
+                    elif strategy == 'any_word' and any(w.startswith(q) for w in words):
+                        return sp
+                    elif strategy == 'initials':
+                        initials = ''.join(w[0] for w in words)
+                        if initials == q:
+                            return sp
+                    elif strategy == 'first_last' and len(q) >= 2 and len(words) >= 2:
+                        if q[0] == words[0][0] and q[-1] == words[-1][0]:
+                            return sp
+            return None
+
+        success_count = 0
+        errors = []
+
+        from passlib.context import CryptContext
+        _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+        for _, row in df.iterrows():
+            email = str(row.get(email_col, '')).strip().lower()
+            if not email or '@' not in email:
+                continue
+
+            existing = await db.users.find_one({"email": email})
+            if existing:
+                errors.append(f"Email {email} already exists")
+                continue
+
+            name = str(row.get(name_col, 'Distributor')).strip()
+            password = str(row.get(pass_col, 'Priority@123')).strip()
+            address  = str(row.get(addr_col,  '')).strip() if addr_col  else ''
+            city     = str(row.get(city_col,  '')).strip() if city_col  else ''
+            state    = str(row.get(state_col, '')).strip() if state_col else ''
+            pincode  = str(row.get(pin_col,   '')).strip() if pin_col   else ''
+            phone    = str(row.get(phone_col, '')).strip() if phone_col else ''
+            zone     = str(row.get(zone_col,  '')).strip() if zone_col  else ''
+            gst_number = str(row.get(gst_col, '')).strip() if gst_col  else ''
+
+            # Fuzzy-resolve salesperson
+            sp_raw  = str(row.get(sp_col, '')).strip() if sp_col else ''
+            sp_match = fuzzy_match_sp(sp_raw)
+            sp_id   = sp_match.get('id', '')   if sp_match else ''
+            sp_name = sp_match.get('name', sp_raw) if sp_match else sp_raw
+
+            new_user = {
+                "id": str(uuid.uuid4()),
+                "name": name,
+                "email": email,
+                "hashed_password": _pwd_context.hash(password),
+                "encrypted_password": cipher_suite.encrypt(password.encode()).decode(),
+                "password_text": password,
+                "role": "distributor",
+                "address": address,
+                "city": city,
+                "state": state,
+                "pincode": pincode,
+                "phone": phone,
+                "zone": zone,
+                "gst_number": gst_number,
+                "salesperson_id": sp_id,
+                "salesperson_name": sp_name,
+                "is_active": True,
+                "is_first_login": True,
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+
+            await db.users.insert_one(new_user)
+            success_count += 1
+
+        return {"message": f"Successfully imported {success_count} distributors", "errors": errors}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+
+
+# Advanced Analytics Engine
+@router.get("/admin/advanced-analytics")
+async def get_advanced_analytics(
+    current_user: User = Depends(get_admin_user),
+    start: Optional[str] = None,
+    end: Optional[str] = None
+):
+    now = datetime.now(timezone.utc)
+
+    # Range handling
+    if start:
+        range_start = datetime.fromisoformat(start.replace('Z', '+00:00'))
+    else:
+        range_start = now - timedelta(days=30)
+
+    if end:
+        range_end = datetime.fromisoformat(end.replace('Z', '+00:00'))
+        if range_end.hour == 0 and range_end.minute == 0:
+            range_end = range_end + timedelta(hours=23, minutes=59, seconds=59)
+    else:
+        range_end = now
+
+    days_diff = (range_end - range_start).days
+    if days_diff < 1: days_diff = 1
+
+    # 1. Sales Velocity
+    pipeline_daily = [
+        {"$addFields": {
+            "created_at_date": {"$dateFromString": {"dateString": "$created_at"}}
+        }},
+        {"$match": {
+            "status": {"$in": ["confirmed", "shipped"]},
+            "created_at_date": {"$gte": range_start, "$lte": range_end}
+        }},
+        {"$group": {
+            "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$created_at_date"}},
+            "sales": {"$sum": "$total_amount"},
+            "count": {"$sum": 1}
+        }},
+        {"$sort": {"_id": 1}}
+    ]
+    daily_sales_raw = await db.orders.aggregate(pipeline_daily).to_list(100)
+
+    # Fill gaps
+    daily_sales = []
+    for i in range(days_diff + 1):
+        d_obj = range_start + timedelta(days=i)
+        d = d_obj.strftime("%Y-%m-%d")
+        if d_obj > range_end: continue
+        match = next((item for item in daily_sales_raw if item["_id"] == d), None)
+        daily_sales.append({
+            "date": d,
+            "sales": math.ceil(match["sales"]) if match else 0,
+            "count": match["count"] if match else 0
+        })
+
+    # 2. Growth Indicators (Comparing current range vs previous period of same length)
+    prev_range_start = range_start - (range_end - range_start)
+
+    current_range_pipeline = [
+        {"$addFields": {
+            "created_at_date": {"$dateFromString": {"dateString": "$created_at"}}
+        }},
+        {"$match": {
+            "status": {"$in": ["confirmed", "shipped"]},
+            "created_at_date": {"$gte": range_start, "$lte": range_end}
+        }},
+        {"$group": {"_id": None, "total": {"$sum": "$total_amount"}}}
+    ]
+    prev_range_pipeline = [
+        {"$addFields": {
+            "created_at_date": {"$dateFromString": {"dateString": "$created_at"}}
+        }},
+        {"$match": {
+            "status": {"$in": ["confirmed", "shipped"]},
+            "created_at_date": {"$gte": prev_range_start, "$lt": range_start}
+        }},
+        {"$group": {"_id": None, "total": {"$sum": "$total_amount"}}}
+    ]
+
+    curr_res = await db.orders.aggregate(current_range_pipeline).to_list(1)
+    prev_res = await db.orders.aggregate(prev_range_pipeline).to_list(1)
+
+    curr_total = curr_res[0]['total'] if curr_res else 0
+    prev_total = prev_res[0]['total'] if prev_res else 0
+
+    growth_rate = round(((curr_total - prev_total) / prev_total * 100), 1) if prev_total > 0 else 0
+
+    # 3. Demand Forecasting Heuristic
+    pipeline_top_products = [
+        {"$addFields": {
+            "created_at_date": {"$dateFromString": {"dateString": "$created_at"}}
+        }},
+        {"$match": {
+            "status": {"$in": ["confirmed", "shipped"]},
+            "created_at_date": {"$gte": range_start, "$lte": range_end}
+        }},
+        {"$unwind": "$items"},
+        {"$group": {
+            "_id": "$items.product_id",
+            "units_sold": {"$sum": "$items.quantity"},
+            "revenue": {"$sum": {"$multiply": ["$items.quantity", "$items.price"]}}
+        }},
+        {"$sort": {"units_sold": -1}},
+        {"$limit": 10}
+    ]
+    top_products_stat = await db.orders.aggregate(pipeline_top_products).to_list(10)
+
+    forecasts = []
+    for p in top_products_stat:
+        prod = await db.products.find_one({"id": p["_id"]})
+        if prod:
+            # Velocity over selected period
+            daily_velocity = p["units_sold"] / days_diff
+            stock = prod.get("stock", 0)
+            days_of_stock_left = stock / daily_velocity if daily_velocity > 0 else 999
+            forecasts.append({
+                "product_id": p["_id"],
+                "name": prod.get("name", "Unknown"),
+                "sku": prod.get("sku", "N/A"),
+                "current_stock": stock,
+                "velocity": round(daily_velocity, 2),
+                "forecasted_30d": round(daily_velocity * 30),
+                "stock_out_days": round(days_of_stock_left)
+            })
+
+    # 4. Distributor Health Scores
+    distributors = await db.users.find({"role": "distributor"}).to_list(100)
+    health_scores = []
+
+    for dist in distributors:
+        # volume: total confirmed sales
+        volume_pipeline = [
+            {"$match": {"user_id": dist["id"], "status": {"$in": ["confirmed", "shipped"]}}},
+            {"$group": {"_id": None, "total": {"$sum": "$total_amount"}, "count": {"$sum": 1}}}
+        ]
+        vol_res = await db.orders.aggregate(volume_pipeline).to_list(1)
+        total_vol = vol_res[0]["total"] if vol_res else 0
+        order_count = vol_res[0]["count"] if vol_res else 0
+
+        # Get actual last order date
+        last_order_res = await db.orders.find_one(
+            {"user_id": dist["id"]},
+            sort=[("created_at", -1)],
+            projection={"created_at": 1}
+        )
+        last_order_date = last_order_res["created_at"] if last_order_res else None
+
+        vol_score = min(35, (total_vol / 500000) * 35)
+        freq_score = min(35, (order_count / 10) * 35)
+        const_score = 30 if order_count > 2 else 10
+
+        total_score = round(vol_score + freq_score + const_score)
+
+        health_scores.append({
+            "id": dist["id"],
+            "name": dist["name"],
+            "score": total_score,
+            "category": "Elite" if total_score > 75 else "Stable" if total_score > 40 else "At Risk",
+            "revenue": total_vol,
+            "last_order": last_order_date
+        })
+
+    return {
+        "sales_velocity": daily_sales,
+        "growth_rate": round(growth_rate, 1),
+        "demand_forecast": forecasts,
+        "distributor_health": sorted(health_scores, key=lambda x: x['score'], reverse=True)
+    }
+
+
+async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=None):
+    try:
+        # Normalize columns robustly
+        def normalize(s):
+            return str(s).strip().upper().replace(' ', '').replace('_', '').replace('-', '')
+
+        cols = {normalize(c): c for c in df.columns}
+
+        def get_col(options):
+            for opt in options:
+                n_opt = normalize(opt)
+                if n_opt in cols: return cols[n_opt]
+            return None
+
+        # Identification Columns
+        name_col = get_col(['ITEM_NAME', 'ITEM NAME', 'PRODUCT NAME', 'NAME', 'MODEL', 'DESIGN', 'DESIGN GROUP', 'PARTICULARS', 'BILL ITM ALIAS'])
+        id_col = get_col(['ID', 'PRODUCT ID', '_ID'])
+        group_col = get_col(['NAME_OF_GROUP', 'GROUP', 'DESIGN GROUP'])
+        color_col = get_col(['COLORS', 'COLOR', 'COLOUR', 'SHADE', 'VARIANT', 'COLOR_NAME', 'COLOR NAME'])
+
+        # Data Columns
+        stock_col = get_col(['CLOSING QTY', 'CLOSING_QTY', 'CLOSING Q', 'CLOSING', 'STOCK', 'QTY', 'QUANTITY', 'CURRENT STOCK', 'BALANCE', 'CLOSING BALANCE', 'NET QTY', 'NET QUANTITY'])
+        price_col = get_col(['PRICE', 'RATE', 'MRP', 'NEW PRICE', 'UNIT PRICE'])
+
+        if not (name_col or id_col):
+            raise Exception("Excel must have a 'Product Name' or 'ID' column.")
+
+        if not stock_col and not price_col:
+            raise Exception("Excel must have a 'Stock' or 'Price' column.")
+
+        # Shared color lookup logic removed (now using global get_color_hex)
+
+        _COMMON_COLORS = [
+            'PINK', 'TURQUOISE BLUE', 'TURQOISE BLUE', 'RED', 'DARK GREY', 'NAVY BLUE', 'ROYAL BLUE',
+            'YELLOW', 'BLACK', 'DARK GREEN', 'MINT GREEN', 'LIGHT PINK', 'LAVENDER',
+            'BEIGE', 'ARCTIC BLUE', 'SKY BLUE', 'AIRPORT BLUE', 'BLUSH PINK',
+            'NEON ORANGE', 'NEON GREEN', 'LIGHT PARROT GREEN', 'LIGHT GREY',
+            'FUTURE DUSK', 'LIGHT FUTURE DUSK', 'PLUM', 'MAROON', 'BROWN',
+            'MUD BROWN', 'GREY', 'WHITE', 'OLIVE', 'TAN', 'ORANGE', 'PURPLE',
+            'CREAM', 'STANDARD', 'BLK', 'DGRN', 'NBL', 'RBL', 'GRY', 'RD', 'PNK', 'LPNK', 'BPNK'
+        ]
+
+        import resend as _resend
+
+        async def send_low_stock_email(items, target_email):
+            if not items or not target_email: return
+            try:
+                sender = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+                if not _resend.api_key: return
+
+                rows = ""
+                for i in items:
+                    rows += f"<tr><td style='padding:8px;border:1px solid #ddd;'>{i['name']}</td><td style='padding:8px;border:1px solid #ddd;color:red;font-weight:bold;'>{i['stock']}</td></tr>"
+
+                html = f"""
+                <div style="font-family: Arial, sans-serif; padding: 20px;">
+                    <h2 style="color: #d9534f;">Low Stock Alert</h2>
+                    <p>The following items have dropped below 100 units during the latest update:</p>
+                    <table style="border-collapse: collapse; width: 100%; max-width: 600px;">
+                        <tr style="background:#f8f9fa;">
+                            <th style="padding:10px;border:1px solid #ddd;">Product</th>
+                            <th style="padding:10px;border:1px solid #ddd;">Stock</th>
+                        </tr>
+                        {rows}
+                    </table>
+                </div>
+                """
+                _resend.Emails.send({
+                    "from": sender,
+                    "to": target_email,
+                    "subject": f"Low Stock Alert: {len(items)} Items",
+                    "html": html
+                })
+                logging.info(f"Low stock alert sent to {target_email} via Resend")
+            except Exception as e:
+                logging.error(f"Failed to send low stock alert (Resend): {e}")
+
+        # 1. Fetch All Products
+        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "erp_stock": 1}).to_list(length=None)
+        products_by_id = {p['id']: p for p in all_products}
+        products_by_name = {}
+        products_by_group = {}
+
+        for p in all_products:
+            # Normalize Name: Upper, Strip, Single Space
+            raw_name = str(p.get('name', ''))
+            name_key = " ".join(raw_name.strip().upper().split())
+            if name_key: products_by_name[name_key] = p
+
+            group_key = str(p.get('design_group', '')).strip().upper()
+            if group_key:
+                if group_key not in products_by_group: products_by_group[group_key] = []
+                products_by_group[group_key].append(p)
+
+        bulk_ops = []
+        updated_count = 0
+        not_found = []
+        low_stock_items = []
+
+        # 1.5 Fetch Transit Stock — orders in processing/confirmed are not yet in ERP
+        transit_orders = await db.orders.find({
+            "status": {"$in": ["processing", "confirmed"]},
+            "is_punched": {"$ne": True}  # Only deduct orders NOT yet marked as punched/in-ERP
+        }).to_list(None)
+
+        transit_stock = {}  # { product_id: { color_name: total_qty } }
+        for o in transit_orders:
+            for item in o.get('items', []):
+                pid = item.get('product_id')
+                if not pid: continue
+                color = " ".join(str(item.get('color', 'Standard')).strip().upper().split())
+                if pid not in transit_stock: transit_stock[pid] = {}
+                transit_stock[pid][color] = transit_stock[pid].get(color, 0) + item.get('quantity', 0)
+
+        # 2. Process Rows & Aggregate Data
+        aggregated_updates = {}
+        last_targets = []
+
+        logging.info(f"Starting Stock Sync processing {len(df)} rows...")
+
+        for idx, row in df.iterrows():
+            targets = []
+            val = ''  # ensure val is always defined for family-mapping fallback
+
+            raw_id = str(row.get(id_col) or '').strip() if id_col else ''
+            raw_name = str(row.get(name_col) or '').strip() if name_col else ''
+
+            has_id = bool(raw_id)
+            has_name = bool(raw_name)
+            no_prefix_val = ''
+            no_category_val = ''
+
+            # Forward Fill: Use previous product if current row has NO ID/Name but HAS Stock
+            if not has_id and not has_name and last_targets:
+                if stock_col and pd.notnull(row.get(stock_col)):
+                    logging.info(f"Forward Fill: Row {idx} (Stock={row.get(stock_col)}) assigned to previous product.")
+                    targets = last_targets
+
+            # Find Targets (only if we didn't fill forward)
+            if not targets:
+                if has_id:
+                    if raw_id in products_by_id:
+                        targets.append((products_by_id[raw_id], None))
+                elif has_name:
+                    # Replace hyphens and underscores with spaces to normalize "Priority-Stellar" -> "Priority Stellar"
+                    clean_raw = str(raw_name).replace('-', ' ').replace('_', ' ')
+                    val = " ".join(clean_raw.upper().split())
+
+                    # Helper to check if name exists
+                    def check_name(n):
+                        if n in products_by_name: return products_by_name[n]
+                        return None
+
+                    # 1. Exact Match
+                    if check_name(val):
+                        targets.append((products_by_name[val], None))
+
+                    # 2. Strip Prefixes (e.g. "PRIORITY BAG" -> "BAG")
+                    no_prefix_val = val
+                    for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                        if val.startswith(prefix):
+                            no_prefix_val = val.replace(prefix, '', 1).strip()
+                            break
+
+                    if not targets and no_prefix_val != val:
+                        if check_name(no_prefix_val):
+                            targets.append((products_by_name[no_prefix_val], None))
+
+                    # 2.2 Add Prefix (Reverse match)
+                    if not targets:
+                        for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                            if check_name(f"{prefix} {val}"):
+                                targets.append((products_by_name[f"{prefix} {val}"], None))
+                                break
+
+                    # 2.5 USER REQUEST - Assorted/Numbered mapping
+                    if not targets:
+                        no_category_val = re.sub(r'\b(COLLEGE BAG|LAPTOP BACKPACK|LAPTOP BAG|SCHOOL BAG|DUFFLE BAG|DUFFEL BAG|GYM BAG|BACKPACK|TREKKING BAG|TREKKING|TRAVELLING BAG|SHOPPING BAG|COLLECTION BAG|POUCH BAG|TIFFIN BAG LARGE|TIFFIN BAG|LUNCH BAG LARGE|LUNCH BAG BIG|LUNCH BAG SMALL|LUNCH BAG|SLING BAG|DAYPACK|FOAM FILE BAG|FILE BAG|BAG)\b', '', val).strip()
+                        no_category_val = " ".join(no_category_val.split())
+                        if no_category_val != val and check_name(no_category_val):
+                            targets.append((products_by_name[no_category_val], None))
+                            logging.info(f"Mapped category-stripped variant '{val}' to master '{no_category_val}'")
+
+                        # Numbered variant -> ASSORTED/COMBO ASSORTED routing
+                        if not targets:
+                            has_combo = bool(re.search(r'\bCOMBO\b', val))
+                            num_match = re.match(r'^(.*?)\s*\d{3,}.*$', no_category_val)
+                            if num_match:
+                                base_guess = num_match.group(1).strip()
+                                if has_combo:
+                                    for combo_cand in [f"{base_guess} COMBO ASSORTED", f"PRIORITY {base_guess} COMBO ASSORTED"]:
+                                        if check_name(combo_cand):
+                                            targets.append((products_by_name[combo_cand], None))
+                                            logging.info(f"Mapped COMBO variant '{val}' to '{combo_cand}'")
+                                            break
+                                if not targets:
+                                    for cand in [base_guess, f"{base_guess} ASSORTED", f"PRIORITY {base_guess} ASSORTED"]:
+                                        if check_name(cand):
+                                            targets.append((products_by_name[cand], None))
+                                            logging.info(f"Mapped numbered variant '{val}' to '{cand}'")
+                                            break
+                    else:
+                        no_category_val = val  # ensure variable is defined
+
+                    # 3. Strip Color Suffix
+                    if not targets:
+                        MATERIAL_MARKERS = ['DM', 'SM', 'FM', 'PM']
+                        dm_stripped_val = val
+                        for marker in MATERIAL_MARKERS:
+                            pattern = re.compile(r'\b' + marker + r'\b')
+                            if pattern.search(val):
+                                dm_stripped_val = pattern.sub('', val).strip()
+                                dm_stripped_val = " ".join(dm_stripped_val.split())
+                                break
+
+                        def advanced_check_name(b):
+                            if check_name(b): return products_by_name[b]
+                            no_pref = b
+                            for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                if b.startswith(prefix):
+                                    no_pref = b.replace(prefix, '', 1).strip()
+                                    break
+                            if no_pref != b and check_name(no_pref): return products_by_name[no_pref]
+
+                            for tb in [b, no_pref]:
+                                tb_no_num = re.sub(r'\s*\d{3,}\s*', ' ', tb).strip()
+                                tb_no_num = " ".join(tb_no_num.split())
+                                if tb_no_num != tb:
+                                    if check_name(tb_no_num): return products_by_name[tb_no_num]
+                                    if check_name(f"{tb_no_num} ASSORTED"): return products_by_name[f"{tb_no_num} ASSORTED"]
+                                    if check_name(f"PRIORITY {tb_no_num} ASSORTED"): return products_by_name[f"PRIORITY {tb_no_num} ASSORTED"]
+
+                                m = re.match(r'^(.*?)\s*\d{3,}.*$', tb)
+                                if m:
+                                    bg = m.group(1).strip()
+                                    if check_name(bg): return products_by_name[bg]
+                                    if check_name(f"{bg} ASSORTED"): return products_by_name[f"{bg} ASSORTED"]
+                                    if check_name(f"PRIORITY {bg} ASSORTED"): return products_by_name[f"PRIORITY {bg} ASSORTED"]
+                                    bg_compact = bg.replace(' ', '')
+                                    if bg_compact != bg:
+                                        if check_name(bg_compact): return products_by_name[bg_compact]
+                                        if check_name(f"{bg_compact} ASSORTED"): return products_by_name[f"{bg_compact} ASSORTED"]
+                                        if check_name(f"PRIORITY {bg_compact} ASSORTED"): return products_by_name[f"PRIORITY {bg_compact} ASSORTED"]
+                            return None
+
+                        variant_stripped_val = dm_stripped_val
+                        for vkw in ['REL', 'GT', 'PLN', 'PRNT', 'VMM', 'READY', 'ECOMM']:
+                            variant_stripped_val = re.sub(r'\b' + vkw + r'\b', '', variant_stripped_val)
+                        variant_stripped_val = re.sub(r'\bSTYLE BAZAAR\b|\bLEVELNXT\b|\bDM READY\b', '', variant_stripped_val)
+                        variant_stripped_val = " ".join(variant_stripped_val.split())
+
+                        candidates = list(dict.fromkeys([val, no_prefix_val, dm_stripped_val, variant_stripped_val, no_category_val]))
+
+                        for candidate in candidates:
+                            color_found = False
+                            # A. Standard Colors (Suffix)
+                            for c_name in sorted(_COMMON_COLORS, key=len, reverse=True):
+                                if candidate.endswith(f" {c_name}"):
+                                    base = candidate[:-len(c_name)].strip()
+                                    matched_prod = advanced_check_name(base)
+                                    if matched_prod:
+                                        c_final = str(COLOR_MAP.get(c_name, c_name)).upper()
+                                        targets.append((matched_prod, c_final))
+                                        color_found = True
+                                        logging.info(f"Color Suffix Match (Std): '{candidate}' -> Product: '{base}', Color: '{c_final}'")
+                                        break
+                                    else:
+                                        for c_name2 in sorted(_COMMON_COLORS, key=len, reverse=True):
+                                            if base.endswith(f" {c_name2}"):
+                                                base2 = base[:-len(c_name2)].strip()
+                                                matched_prod2 = advanced_check_name(base2)
+                                                if matched_prod2:
+                                                    c_final = f"{COLOR_MAP.get(c_name2, c_name2).upper()}+{COLOR_MAP.get(c_name, c_name).upper()}"
+                                                    targets.append((matched_prod2, c_final))
+                                                    color_found = True
+                                                    logging.info(f"Dual-Color Suffix Match: '{candidate}' -> Product: '{base2}', Colors: '{c_final}'")
+                                                    break
+                                        if color_found: break
+                                        base_parts = base.split()
+                                        if base_parts and base_parts[-1] in COLOR_MAP:
+                                            base2 = " ".join(base_parts[:-1]).strip()
+                                            matched_prod2 = advanced_check_name(base2)
+                                            if matched_prod2:
+                                                c_final = f"{COLOR_MAP.get(base_parts[-1], base_parts[-1])}+{COLOR_MAP.get(c_name, c_name)}".upper()
+                                                targets.append((matched_prod2, c_final))
+                                                color_found = True
+                                                logging.info(f"Dual-Color (Code+Std) Match: '{candidate}' -> Product: '{base2}', Colors: '{c_final}'")
+                                                break
+                            if color_found: break
+
+                            # B. Color Codes (Suffix)
+                            if not color_found:
+                                parts = candidate.split()
+                                for strip_count in [1, 2]:
+                                    if len(parts) > strip_count:
+                                        suffix_tokens = parts[-strip_count:]
+                                        base = " ".join(parts[:-strip_count]).strip()
+                                        matched_prod = advanced_check_name(base) if all(t in COLOR_MAP for t in suffix_tokens) else None
+                                        if matched_prod:
+                                            c_combined = "+".join([COLOR_MAP.get(t, t).upper() for t in suffix_tokens])
+                                            targets.append((matched_prod, c_combined))
+                                            color_found = True
+                                            logging.info(f"Color Code Suffix Match ({strip_count} tokens): '{candidate}' -> Product: '{base}', Color: '{c_combined}'")
+                                            break
+                                        elif strip_count == 1 and len(parts) > 1 and parts[-1] in COLOR_MAP:
+                                            break
+                            if color_found: break
+
+                    # 3.5 Fallback for Numbered Elements without colors
+                    if not targets:
+                        for test_val in [val, no_prefix_val, no_category_val]:
+                            match = re.match(r'^(.*?)\s*\d{3,}.*$', test_val)
+                            if match:
+                                bg = match.group(1).strip()
+                                matched_prod = advanced_check_name(bg)
+                                if matched_prod:
+                                    targets.append((matched_prod, None))
+                                    logging.info(f"Mapped numbered variant without colors '{val}' to master '{matched_prod['name']}'")
+                                    break
+
+            # 4. Family Mapping
+            if not targets:
+                assorted_match = re.search(r'\b(ASSORTED|ASRTD|A/S|ASSORTTED|AAROTEED)\b', val if has_name else '')
+
+                if assorted_match:
+                    base_assorted = re.sub(r'\b(ASSORTED|ASRTD|A/S|ASSORTTED|AAROTEED|COLLEGE BAG|LAPTOP BACKPACK|LAPTOP BAG|SCHOOL BAG|DUFFLE BAG|DUFFEL BAG|GYM BAG|BACKPACK|TREKKING BAG|TREKKING|TRAVELLING BAG|SHOPPING BAG|COLLECTION BAG|POUCH BAG|TIFFIN BAG LARGE|TIFFIN BAG|LUNCH BAG LARGE|LUNCH BAG BIG|LUNCH BAG SMALL|LUNCH BAG|SLING BAG|DAYPACK|FOAM FILE BAG|FILE BAG|BAG)\b', '', val if has_name else '').strip()
+                    base_assorted = " ".join(base_assorted.strip().upper().split())
+
+                    group_targets = []
+                    if base_assorted in products_by_group:
+                        group_targets = products_by_group[base_assorted]
+                    else:
+                        for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                            p_no = " ".join(base_assorted.replace(prefix, '', 1).strip().split())
+                            p_yes = f"{prefix} {base_assorted}"
+                            if p_no in products_by_group:
+                                group_targets = products_by_group[p_no]
+                                break
+                            if p_yes in products_by_group:
+                                group_targets = products_by_group[p_yes]
+                                break
+
+                    if group_targets:
+                        for p in group_targets:
+                            targets.append((p, None))
+                        logging.info(f"Family Mapping applied for '{val}': matched {len(group_targets)} products in family '{base_assorted}'.")
+                    else:
+                        logging.warning(f"ASSORTED row '{val}' found no family group '{base_assorted}' in portal.")
+
+            if not targets and last_targets:
+                clean_val = " ".join(raw_name.upper().split())
+                c_raw = COLOR_MAP.get(clean_val, clean_val if clean_val in _COMMON_COLORS else None)
+
+                if c_raw:
+                    c_val = str(c_raw).upper()
+                    prev_metrics = last_targets[0]
+                    targets.append((prev_metrics[0], c_val))
+                    logging.info(f"Standalone Color Row: '{clean_val}' -> Product: '{prev_metrics[0].get('name')}', Color: '{c_val}'")
+
+            if not targets:
+                if has_name:
+                    logging.warning(f"No Match Found for: '{raw_name}' (Group: {row.get(group_col)})")
+                    not_found.append(str(row.get(name_col) or 'Unknown'))
+                continue
+
+            # Save for next iteration (Forward Fill)
+            last_targets = targets
+
+            # Deduplicate targets for this row to prevent double-counting
+            unique_rows_targets = {}
+            for tp, col in targets:
+                tp_id = tp['id']
+                if tp_id not in unique_rows_targets: unique_rows_targets[tp_id] = (tp, col)
+
+            for target_product, name_extracted_color in unique_rows_targets.values():
+                p_id = target_product['id']
+                if p_id not in aggregated_updates:
+                    aggregated_updates[p_id] = {'product': target_product, 'colors': {}, 'main_stock': 0, 'has_main_stock': False, 'mrp': None}
+
+                # Extract Price if available
+                if price_col and pd.notnull(row.get(price_col)):
+                    try:
+                        pval = str(row.get(price_col) or '')
+                        clean_pval = re.sub(r'[^0-9.]', '', pval)
+                        if clean_pval:
+                            aggregated_updates[p_id]['mrp'] = float(clean_pval)
+                    except: pass
+
+                # Determine Color
+                target_color_val = None
+                if color_col and pd.notnull(row.get(color_col)):
+                    raw_c = str(row.get(color_col)).strip().upper()
+                    raw_c = raw_c.replace('-', '+').replace('/', '+')
+                    mapped_parts = [str(COLOR_CODE_MAP.get(p.strip(), p.strip())).upper() for p in raw_c.split('+')]
+                    target_color_val = "+".join(mapped_parts)
+                elif name_extracted_color:
+                    target_color_val = name_extracted_color
+
+                qty = 0
+                if stock_col and pd.notnull(row.get(stock_col)):
+                    try:
+                        val_str = str(row.get(stock_col) or '')
+                        clean_val_str = re.sub(r'[^0-9.]', '', val_str)
+                        if clean_val_str:
+                            qty = int(float(clean_val_str))
+                    except Exception as e:
+                        logging.warning(f"Stock Parse Failed: '{row.get(name_col)}' val='{val_str}' error={e}")
+
+                if target_color_val:
+                    current_qty = aggregated_updates[p_id]['colors'].get(target_color_val, 0)
+                    aggregated_updates[p_id]['colors'][target_color_val] = current_qty + qty
+                else:
+                    aggregated_updates[p_id]['main_stock'] += qty
+                    aggregated_updates[p_id]['has_main_stock'] = True
+
+        # 3. Generate Bulk Ops from Aggregated Data
+        for p_id, data in aggregated_updates.items():
+            target_product = data['product']
+            updates = {}
+
+            # --- Replacement & Deduplication Strategy (STOCK ONLY) ---
+            if stock_col:
+                unique_colors_dict = {}  # Name -> Color Object
+
+                # 1. Initialize from existing colors (Zero default)
+                for c in target_product.get('colors', []):
+                    c_name = " ".join(str(c.get('name', '')).strip().upper().split())
+                    if not c_name: continue
+
+                    if c_name not in unique_colors_dict:
+                        new_c = c.copy()
+                        new_c['name'] = c_name
+                        new_c['stock'] = 0
+                        unique_colors_dict[c_name] = new_c
+                    else:
+                        if c.get('images'):
+                            unique_colors_dict[c_name]['images'] = list(set((unique_colors_dict[c_name].get('images', []) or []) + c.get('images', [])))
+
+                # 2. Apply Excel Updates
+                for color_name, qty in data['colors'].items():
+                    t_qty = 0
+                    for t_name, t_val in transit_stock.get(p_id, {}).items():
+                        if t_name.upper() in color_name.upper() or color_name.upper() in t_name.upper():
+                            t_qty += t_val
+
+                    net_qty = max(0, qty - t_qty)
+
+                    if color_name in unique_colors_dict:
+                        unique_colors_dict[color_name]['stock'] = net_qty
+                        if unique_colors_dict[color_name].get('hex') in ['#000000', '#94A3B8', None]:
+                            unique_colors_dict[color_name]['hex'] = get_color_hex(color_name)
+                    else:
+                        unique_colors_dict[color_name] = {
+                            "name": color_name,
+                            "stock": net_qty,
+                            "hex": get_color_hex(color_name),
+                            "images": []
+                        }
+
+                # Final calculation of total stock
+                final_colors = list(unique_colors_dict.values())
+                new_total_stock = sum(c.get('stock', 0) for c in final_colors)
+
+                if data['has_main_stock']:
+                    t_total = sum(transit_stock.get(p_id, {}).values())
+                    net_main = max(0, data['main_stock'] - t_total)
+
+                    if not data['colors']:
+                        new_total_stock = net_main
+                    else:
+                        new_total_stock += net_main
+
+                erp_raw = data['main_stock'] if data['has_main_stock'] else sum(data['colors'].values())
+                transit_raw = sum(transit_stock.get(p_id, {}).values())
+                updates.update({
+                    "colors": final_colors,
+                    "stock": new_total_stock,
+                    "erp_stock": erp_raw,
+                    "transit_qty": transit_raw,
+                    "availability": "In Stock" if new_total_stock > 0 else "Out of Stock",
+                    "last_stock_sync": datetime.now(timezone.utc).isoformat()
+                })
+
+                if new_total_stock < 100:
+                    low_stock_items.append({"name": target_product['name'], "stock": new_total_stock})
+
+            # --- Price Update Logic ---
+            if data['mrp'] is not None:
+                updates['mrp'] = data['mrp']
+                discount = target_product.get('discount_percentage', 0)
+                updates['price'] = round(data['mrp'] - (data['mrp'] * discount / 100))
+
+            # --- Description Cleanup Logic ---
+            desc = target_product.get('description', '')
+            if desc and desc.lower().startswith('high-quality'):
+                updates['description'] = ""
+                logging.info(f"Cleaned up auto-generated description for '{target_product.get('name')}'")
+
+            if not updates:
+                continue
+
+            logging.info(f"Syncing '{target_product.get('name')}' (ID: {p_id}): Updates={list(updates.keys())}")
+            bulk_ops.append(pymongo.UpdateOne({"id": p_id}, {"$set": updates}))
+            updated_count += 1
+
+        # Calculate unique products touched by Excel (matched products)
+        found_ids = set(aggregated_updates.keys())
+
+        if scope:
+            all_db_ids = set(p['id'] for p in all_products if p.get('category') == scope or p.get('sub_category') == scope)
+        else:
+            all_db_ids = set(p['id'] for p in all_products)
+        untouched_ids = all_db_ids - found_ids
+
+        if dry_run:
+            msg = f"Dry Run: {len(untouched_ids)} missing products WOULD BE ZEROED."
+            return {"success": True, "message": msg, "would_zero": list(untouched_ids), "not_found": not_found}
+
+        if untouched_ids:
+            logging.info(f"'Match Exact Stock' Mode: Setting {len(untouched_ids)} products missing from Excel to 0 stock.")
+            for p_id in untouched_ids:
+                p_obj = products_by_id[p_id]
+                reset_colors = []
+                for c in p_obj.get('colors', []):
+                    c_reset = c.copy()
+                    c_reset['stock'] = 0
+                    reset_colors.append(c_reset)
+
+                bulk_ops.append(pymongo.UpdateOne(
+                    {"id": p_id},
+                    {"$set": {
+                        "stock": 0,
+                        "colors": reset_colors,
+                        "availability": "Out of Stock",
+                        "last_stock_sync": datetime.now(timezone.utc).isoformat()
+                    }}
+                ))
+
+        if bulk_ops:
+            await db.products.bulk_write(bulk_ops)
+
+        if low_stock_items and admin_email:
+            unique_low_stock = {i['name']: i for i in low_stock_items}.values()
+            await send_low_stock_email(list(unique_low_stock), admin_email)
+
+        msg = f"Stock Match Complete. Processed {len(df)} rows. Matched {len(found_ids)} products from Excel. Set {len(untouched_ids)} missing products to 0."
+        if not_found: msg += f" {len(not_found)} rows had no match."
+        return {"success": True, "message": msg, "not_found": not_found}
+
+    except Exception as e:
+        import traceback
+        logging.error(f"Stock Process Error: {e}\n{traceback.format_exc()}")
+        raise e

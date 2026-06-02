@@ -21,6 +21,7 @@ const ReturnPolicyPage = lazy(() => import('./pages/ReturnPolicyPage'));
 const WarehouseDashboard = lazy(() => import('./pages/WarehouseDashboard'));
 const SalesDashboard = lazy(() => import('./pages/SalesDashboard'));
 const ManagementDashboard = lazy(() => import('./pages/ManagementDashboard'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 
 
 
@@ -50,6 +51,7 @@ function App() {
             <Route path="/admin/analytics" element={<ProtectedRoute adminOnly><AnalyticsDashboard /></ProtectedRoute>} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/returns" element={<ReturnPolicyPage />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/warehouse" element={<ProtectedRoute warehouseOnly><WarehouseDashboard /></ProtectedRoute>} />
             <Route path="/sales" element={<ProtectedRoute salesOnly><SalesDashboard /></ProtectedRoute>} />
             <Route path="/management" element={<ProtectedRoute managementOnly><ManagementDashboard /></ProtectedRoute>} />

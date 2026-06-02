@@ -1331,6 +1331,135 @@ async def logout(credentials: HTTPAuthorizationCredentials = Depends(security)):
         pass  # Already invalid — no action needed
     return {"message": "Logged out successfully"}
 
+
+class ForgotPasswordRequest(BaseModel):
+    identifier: str  # email or username
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_strength(cls, v):
+        return _validate_password_strength(v)
+
+
+_RESET_TOKEN_EXPIRE_MINUTES = 30
+
+
+@api_router.post("/auth/forgot-password")
+@limiter.limit("3/minute")
+async def forgot_password(request: Request, body: ForgotPasswordRequest):
+    """
+    Generate a one-time password-reset link and email it to the user.
+    Always returns 200 to prevent user enumeration.
+    """
+    identifier = body.identifier.strip()
+
+    user = await db.users.find_one(
+        {"$or": [
+            {"email": {"$regex": f"^{identifier}$", "$options": "i"}},
+            {"name":  {"$regex": f"^{identifier}$", "$options": "i"}},
+        ]},
+        {"_id": 0, "id": 1, "email": 1, "name": 1}
+    )
+
+    if not user:
+        # Return success anyway — prevents enumeration
+        return {"message": "If that account exists, a reset link has been sent."}
+
+    token = str(uuid.uuid4())
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=_RESET_TOKEN_EXPIRE_MINUTES)
+
+    await db.password_reset_tokens.insert_one({
+        "token": token,
+        "user_id": user["id"],
+        "expires_at": expires_at,
+        "used": False,
+    })
+
+    frontend_url = os.environ.get("FRONTEND_URL", "https://prioritybags.com")
+    reset_link = f"{frontend_url}/reset-password?token={token}"
+    sender_email = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+
+    if resend.api_key and sender_email:
+        try:
+            resend.Emails.send({
+                "from": sender_email,
+                "to": user["email"],
+                "subject": "Reset your Priority Bags password",
+                "html": f"""
+                <html>
+                <body style="font-family:'Segoe UI',sans-serif;background:#f8fafc;padding:40px 0;">
+                  <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:20px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.08);">
+                    <div style="background:#0f172a;padding:36px;text-align:center;">
+                      <h1 style="color:#fff;margin:0;font-size:20px;font-weight:900;letter-spacing:.05em;text-transform:uppercase;">Password Reset</h1>
+                      <p style="color:#94a3b8;margin:8px 0 0;font-size:14px;">Priority Bags Distributor Portal</p>
+                    </div>
+                    <div style="padding:40px;">
+                      <p style="color:#1e293b;font-size:16px;">Hi <strong>{user['name']}</strong>,</p>
+                      <p style="color:#475569;font-size:14px;line-height:1.7;">
+                        We received a request to reset your password. Click the button below to set a new one.
+                        This link expires in <strong>{_RESET_TOKEN_EXPIRE_MINUTES} minutes</strong>.
+                      </p>
+                      <div style="text-align:center;margin:32px 0;">
+                        <a href="{reset_link}" style="background:#0f172a;color:#fff;text-decoration:none;padding:16px 36px;border-radius:12px;font-weight:700;font-size:15px;display:inline-block;">
+                          Reset Password
+                        </a>
+                      </div>
+                      <p style="color:#94a3b8;font-size:12px;text-align:center;">
+                        If you didn't request this, you can safely ignore this email.<br>
+                        Your password will not change until you click the link above.
+                      </p>
+                    </div>
+                    <div style="background:#f8fafc;padding:24px;text-align:center;border-top:1px solid #f1f5f9;">
+                      <p style="color:#94a3b8;font-size:11px;margin:0;">High Spirit Commercial Ventures Pvt. Ltd</p>
+                    </div>
+                  </div>
+                </body>
+                </html>
+                """,
+            })
+        except Exception as e:
+            logging.error(f"❌ Password reset email failed: {e}")
+
+    return {"message": "If that account exists, a reset link has been sent."}
+
+
+@api_router.post("/auth/reset-password")
+@limiter.limit("5/minute")
+async def reset_password(request: Request, body: ResetPasswordRequest):
+    record = await db.password_reset_tokens.find_one({"token": body.token})
+
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset link.")
+
+    if record.get("used"):
+        raise HTTPException(status_code=400, detail="This reset link has already been used.")
+
+    expires_at = record["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    if datetime.now(timezone.utc) > expires_at:
+        raise HTTPException(status_code=400, detail="This reset link has expired. Please request a new one.")
+
+    hashed_new = get_password_hash(body.new_password)
+    await db.users.update_one(
+        {"id": record["user_id"]},
+        {"$set": {"hashed_password": hashed_new, "is_first_login": False}}
+    )
+    await db.password_reset_tokens.update_one(
+        {"token": body.token},
+        {"$set": {"used": True}}
+    )
+
+    return {"message": "Password updated successfully. You can now log in."}
+
 # Category Routes
 @api_router.post("/categories", response_model=Category)
 async def create_category(category_data: CategoryCreate, current_user: User = Depends(get_admin_user)):
