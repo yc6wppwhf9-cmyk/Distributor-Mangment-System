@@ -483,6 +483,11 @@ async def create_order(
     cc_email = admin_email if salesperson_email and salesperson_email != admin_email else None
     background_tasks.add_task(send_order_email, order, primary_notif_email, cc_email)
 
+    # Warehouse email — new orders now go straight to the warehouse team for review/confirmation
+    warehouse_email = os.environ.get('WAREHOUSE_EMAIL') or admin_email
+    if warehouse_email and warehouse_email != primary_notif_email and warehouse_email != cc_email:
+        background_tasks.add_task(send_order_email, order, warehouse_email)
+
     # Gather data needed for WhatsApp notification
     dist_phone = order_data.shipping_address.get('phone')
     if not dist_phone:
@@ -513,6 +518,21 @@ async def create_order(
     }
     # Single background task: generate PDF -> upload -> send confirmation with PDF attached
     background_tasks.add_task(send_order_whatsapp_with_pdf, order, wa_data)
+
+    # Warehouse WhatsApp alert — new orders now route straight to the warehouse team
+    def try_send_warehouse_placed_wa():
+        try:
+            interakt_service.send_warehouse_alert(
+                order_number=order_number,
+                distributor_name=current_user.name,
+                item_summary=product_names,
+                total_amount=f"{round(total_amount):,}"
+            )
+            logging.info(f"Warehouse WhatsApp alert sent for placed Order #{order_number}")
+        except Exception as e:
+            logging.error(f"Failed to send warehouse WhatsApp alert on placement: {e}")
+
+    background_tasks.add_task(try_send_warehouse_placed_wa)
 
     return order
 
@@ -583,25 +603,21 @@ async def update_order_status(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # Warehouse: can only ship confirmed orders
-    WAREHOUSE_ALLOWED_STATUSES = {"shipped"}
+    # Warehouse: can confirm placed orders and ship confirmed orders
+    WAREHOUSE_ALLOWED_STATUSES = {"confirmed", "shipped"}
     if current_user.role == "warehouse":
         if status and status not in WAREHOUSE_ALLOWED_STATUSES:
-            raise HTTPException(status_code=403, detail=f"Warehouse can only set status to: {', '.join(WAREHOUSE_ALLOWED_STATUSES)}")
+            raise HTTPException(status_code=403, detail=f"Warehouse can only set status to: {', '.join(sorted(WAREHOUSE_ALLOWED_STATUSES))}")
         if total_amount is not None:
             raise HTTPException(status_code=403, detail="Warehouse cannot modify order amount")
-        if order.get('status') != 'confirmed':
+        if status == 'confirmed' and order.get('status') != 'processing':
+            raise HTTPException(status_code=403, detail="Warehouse can only confirm orders that are still processing")
+        if status == 'shipped' and order.get('status') != 'confirmed':
             raise HTTPException(status_code=403, detail="Warehouse can only ship confirmed orders")
 
-    # Sales: can only confirm processing orders
-    SALES_ALLOWED_STATUSES = {"confirmed"}
+    # Sales: no longer part of the confirmation flow — cannot change order status
     if current_user.role == "sales":
-        if status and status not in SALES_ALLOWED_STATUSES:
-            raise HTTPException(status_code=403, detail="Sales can only confirm orders")
-        if total_amount is not None:
-            raise HTTPException(status_code=403, detail="Sales cannot modify order amount")
-        if order.get('status') != 'processing':
-            raise HTTPException(status_code=403, detail="Sales can only confirm processing orders")
+        raise HTTPException(status_code=403, detail="Sales cannot change order status. Orders are confirmed by the warehouse team.")
 
     old_status = order.get('status')
     update_data = {}
@@ -661,28 +677,6 @@ async def update_order_status(
                 logging.error(f"Failed to send WhatsApp status notification: {e}")
 
         background_tasks.add_task(try_send_status_wa)
-
-        if status == 'confirmed':
-            def try_send_warehouse_wa():
-                try:
-                    items = order.get('items', [])
-                    item_summary = ', '.join(
-                        f"{i.get('product_name', 'Item')} x{i.get('quantity', 0)}"
-                        for i in items[:3]
-                    )
-                    if len(items) > 3:
-                        item_summary += f" +{len(items) - 3} more"
-                    interakt_service.send_warehouse_alert(
-                        order_number=order_number,
-                        distributor_name=order.get('user_name', 'Distributor'),
-                        item_summary=item_summary,
-                        total_amount=f"{round(order.get('total_amount', 0)):,}"
-                    )
-                    logging.info(f"Warehouse WhatsApp alert sent for Order #{order_number}")
-                except Exception as e:
-                    logging.error(f"Failed to send warehouse WhatsApp alert: {e}")
-
-            background_tasks.add_task(try_send_warehouse_wa)
 
     return {"message": f"Order updated successfully. Status: {status or old_status}"}
 

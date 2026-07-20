@@ -11,10 +11,11 @@ import { logout, getUser } from '@/utils/auth';
 import { useNavigate } from 'react-router-dom';
 
 const STATUS_TABS = [
-  { label: 'Confirmed', value: 'confirmed' },
-  { label: 'Shipped',   value: 'shipped'   },
-  { label: 'All',       value: 'all'        },
-  { label: 'Cancelled', value: 'cancelled'  },
+  { label: 'New Orders', value: 'processing' },
+  { label: 'Confirmed',  value: 'confirmed' },
+  { label: 'Shipped',    value: 'shipped'   },
+  { label: 'All',        value: 'all'        },
+  { label: 'Cancelled',  value: 'cancelled'  },
 ];
 
 const STATUS_STYLES = {
@@ -109,7 +110,7 @@ const printPackingSlip = (order) => {
 const WarehouseDashboard = () => {
   const [orders, setOrders]               = useState([]);
   const [loading, setLoading]             = useState(true);
-  const [activeTab, setActiveTab]         = useState('confirmed');
+  const [activeTab, setActiveTab]         = useState('processing');
   const [search, setSearch]               = useState('');
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [shipDialog, setShipDialog]       = useState({ open: false, orders: [] });
@@ -202,6 +203,16 @@ const WarehouseDashboard = () => {
     }
   };
 
+  const handleConfirm = async (order) => {
+    try {
+      await api.put(`/orders/${order.id}/status`, null, { params: { status: 'confirmed' } });
+      toast.success(`Order #${order.order_number} confirmed`);
+      fetchOrders();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to confirm order');
+    }
+  };
+
   const openShipDialog = (ordersToShip) => {
     setShipDialog({ open: true, orders: ordersToShip });
     setShipForm({ lr_no: '', notes: '', file: null });
@@ -268,6 +279,7 @@ const WarehouseDashboard = () => {
   ];
 
   const STAT_CHIPS = [
+    { key: 'processing', label: 'New Orders', color: 'text-yellow-600', bg: 'bg-yellow-50', border: 'border-yellow-100' },
     { key: 'confirmed', label: 'Confirmed', color: 'text-blue-600',  bg: 'bg-blue-50',  border: 'border-blue-100'  },
     { key: 'shipped',   label: 'Shipped',   color: 'text-green-600', bg: 'bg-green-50', border: 'border-green-100' },
     { key: 'cancelled', label: 'Cancelled', color: 'text-red-500',   bg: 'bg-red-50',   border: 'border-red-100'   },
@@ -541,6 +553,14 @@ const WarehouseDashboard = () => {
                       </div>
                       <div className="flex items-center gap-3 flex-shrink-0">
                         <span className="text-base font-black text-neutral-900">₹{Math.round(order.total_amount).toLocaleString()}</span>
+                        {order.status === 'processing' && (
+                          <button
+                            onClick={e => { e.stopPropagation(); handleConfirm(order); }}
+                            className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white rounded-xl text-xs font-black uppercase tracking-widest hover:bg-blue-500 transition-colors"
+                          >
+                            <CheckSquare className="w-3.5 h-3.5" /> Confirm
+                          </button>
+                        )}
                         {order.status === 'confirmed' && (
                           <button
                             onClick={e => { e.stopPropagation(); openShipDialog([order]); }}
@@ -795,6 +815,14 @@ const WarehouseDashboard = () => {
               </div>
             </div>
 
+            {selectedOrder.status === 'processing' && (
+              <div className="p-6 border-t border-neutral-100">
+                <button onClick={() => { handleConfirm(selectedOrder); setSelectedOrder(null); }}
+                  className="w-full py-4 bg-blue-600 text-white font-black uppercase tracking-widest rounded-2xl flex items-center justify-center gap-2 hover:bg-blue-500 transition-colors">
+                  <CheckSquare className="w-4 h-4" /> Confirm Order
+                </button>
+              </div>
+            )}
             {selectedOrder.status === 'confirmed' && (
               <div className="p-6 border-t border-neutral-100">
                 <button onClick={() => openShipDialog([selectedOrder])}

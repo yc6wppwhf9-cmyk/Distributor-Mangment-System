@@ -192,13 +192,13 @@ class InteraktService:
         )
 
     def send_warehouse_alert(self, order_number, distributor_name, item_summary, total_amount):
-        """Notify warehouse team when an order is confirmed and ready to pack."""
+        """Notify warehouse team when a new order is placed and needs review/confirmation."""
         if not self.warehouse_phone:
             logging.warning("⚠️ WHATSAPP_WAREHOUSE_NUMBER not set. Skipping warehouse alert.")
             return None
 
         message = (
-            f"📦 New Order Confirmed – Ready to Pack!\n\n"
+            f"📦 New Order Placed – Please Review & Confirm!\n\n"
             f"Order: #{order_number}\n"
             f"Distributor: {distributor_name}\n"
             f"Items: {item_summary}\n"

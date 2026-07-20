@@ -158,17 +158,6 @@ export default function SalesDashboard() {
     return { gmvTotal, gmvMonth, ordersMonth, avgOrderValue, topDistributors, trendData: Object.values(days) };
   }, [allOrdersData]);
 
-  const handleConfirm = async (orderId) => {
-    setUpdatingId(orderId);
-    try {
-      await api.put(`/orders/${orderId}/status`, null, { params: { status: 'confirmed' } });
-      toast.success('Order confirmed');
-      if (selected?.id === orderId) setSelected(prev => ({ ...prev, status: 'confirmed' }));
-      fetchOrders();
-    } catch (err) { toast.error(err.response?.data?.detail || 'Failed to update'); }
-    finally { setUpdatingId(null); }
-  };
-
   const handleCancel = async (orderId) => {
     if (!window.confirm('Are you sure you want to cancel this order?')) return;
     setUpdatingId(orderId);
@@ -688,15 +677,6 @@ export default function SalesDashboard() {
                       {order.status === 'processing' && (
                         <div className="hidden sm:flex gap-2 shrink-0">
                           <button
-                            onClick={e => { e.stopPropagation(); handleConfirm(order.id); }}
-                            disabled={updatingId === order.id}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 hover:bg-neutral-700 text-white rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors disabled:opacity-50"
-                          >
-                            {updatingId === order.id
-                              ? <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                              : <><CheckCircle className="w-3 h-3" /> Confirm</>}
-                          </button>
-                          <button
                             onClick={e => { e.stopPropagation(); handleCancel(order.id); }}
                             disabled={updatingId === order.id}
                             className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-600 border border-red-100 hover:bg-red-100 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors disabled:opacity-50"
@@ -846,19 +826,13 @@ export default function SalesDashboard() {
                 </div>
               )}
 
-              {/* Confirm / Cancel CTA */}
+              {/* Cancel / Propose Price CTA (confirmation is handled by the warehouse team) */}
               {selected.status === 'processing' && (
                 <div className="px-5 py-4 border-t border-neutral-100 space-y-2">
                   <div className="flex gap-2">
-                    <button onClick={() => handleConfirm(selected.id)} disabled={updatingId === selected.id}
-                      className="flex-1 py-3 bg-neutral-900 hover:bg-neutral-700 text-white font-black uppercase tracking-widest rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50 text-xs">
-                      {updatingId === selected.id
-                        ? <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        : <><CheckCircle className="w-4 h-4" /> Confirm Order</>}
-                    </button>
                     <button onClick={() => handleCancel(selected.id)} disabled={updatingId === selected.id}
-                      className="px-4 py-3 bg-red-50 text-red-600 border border-red-100 hover:bg-red-100 font-black uppercase tracking-widest rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50 text-xs">
-                      <X className="w-4 h-4" /> Cancel
+                      className="flex-1 py-3 bg-red-50 text-red-600 border border-red-100 hover:bg-red-100 font-black uppercase tracking-widest rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-50 text-xs">
+                      <X className="w-4 h-4" /> Cancel Order
                     </button>
                   </div>
                   {!myApprovals[selected.id] && !showPropose && (
