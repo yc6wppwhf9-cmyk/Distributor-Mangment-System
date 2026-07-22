@@ -20,7 +20,7 @@ class InteraktService:
     def __init__(self):
         self.api_key = os.getenv("INTERAKT_API_KEY", "")
         self.admin_phone = os.getenv("WHATSAPP_ADMIN_NUMBER", "")
-            self.warehouse_phone = os.getenv("WHATSAPP_WAREHOUSE_NUMBER", "")
+        self.warehouse_phone = os.getenv("WHATSAPP_WAREHOUSE_NUMBER", "")
         self.base_url = "https://api.interakt.ai/v1/public/message/"
 
     def _normalize_phone(self, phone):
