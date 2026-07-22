@@ -523,10 +523,16 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         products_by_name = {}
         products_by_group = {}
 
+        def canon_category(name_upper):
+            # Treat category synonyms as identical so ERP names match portal names.
+            # e.g. "LAPTOP BACKPACK" == "LAPTOP BAG", "BACKPACK" == "BAG".
+            s = re.sub(r'\bBACKPACK\b', 'BAG', name_upper)
+            return " ".join(s.split())
+
         for p in all_products:
             # Normalize Name: Upper, Strip, Single Space
             raw_name = str(p.get('name', ''))
-            name_key = " ".join(raw_name.strip().upper().split())
+            name_key = canon_category(" ".join(raw_name.strip().upper().split()))
             if name_key: products_by_name[name_key] = p
 
             group_key = str(p.get('design_group', '')).strip().upper()
@@ -586,7 +592,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 elif has_name:
                     # Replace hyphens and underscores with spaces to normalize "Priority-Stellar" -> "Priority Stellar"
                     clean_raw = str(raw_name).replace('-', ' ').replace('_', ' ')
-                    val = " ".join(clean_raw.upper().split())
+                    val = canon_category(" ".join(clean_raw.upper().split()))
 
                     # Helper to check if name exists
                     def check_name(n):
