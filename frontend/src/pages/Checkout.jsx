@@ -8,7 +8,7 @@ import api, { getImgUrl } from '@/utils/api';
 import { motion } from 'framer-motion';
 import {
   MapPin, Building2, Landmark, PhoneCall,
-  ArrowRight, ShieldCheck, Truck, PackageCheck, Lock, ChevronLeft
+  ArrowRight, ShieldCheck, PackageCheck, Lock, ChevronLeft
 } from 'lucide-react';
 
 const Checkout = () => {
@@ -318,13 +318,6 @@ const Checkout = () => {
                   <span>Subtotal</span>
                   <span className="text-white">₹{calculateTotal().toLocaleString()}</span>
                 </div>
-                <div className="flex justify-between items-center text-neutral-400 font-bold uppercase tracking-widest text-xs">
-                  <span>Shipping Cost</span>
-                  <span className="text-green-400 flex items-center gap-1 bg-green-400/10 px-2 py-1 rounded">
-                    <Truck className="w-3 h-3" /> FREE
-                  </span>
-                </div>
-
                 <div className="pt-6 mt-6 border-t border-white/10">
                   <div className="flex justify-between items-end">
                     <div>
