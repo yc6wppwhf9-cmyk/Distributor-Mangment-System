@@ -1902,7 +1902,7 @@ const AdminDashboard = () => {
                                   </div>
                                 </td>
                                 <td className="px-5 py-6">
-                                  <div className="flex flex-col gap-4">
+                                  <div className="flex flex-col gap-2">
                                     {(() => {
                                       const aggregated = {};
                                       o.items?.forEach(item => {

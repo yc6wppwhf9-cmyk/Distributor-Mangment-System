@@ -674,8 +674,8 @@ export default function SalesDashboard() {
                           {new Date(order.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                         </p>
                       </div>
-                      {order.status === 'processing' && (
-                        <div className="hidden sm:flex gap-2 shrink-0">
+                      <div className="hidden sm:flex justify-end w-24 shrink-0">
+                        {order.status === 'processing' && (
                           <button
                             onClick={e => { e.stopPropagation(); handleCancel(order.id); }}
                             disabled={updatingId === order.id}
@@ -683,8 +683,8 @@ export default function SalesDashboard() {
                           >
                             <X className="w-3 h-3" /> Cancel
                           </button>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
                   );
                 })}
