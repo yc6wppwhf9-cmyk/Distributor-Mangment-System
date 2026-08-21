@@ -19,7 +19,7 @@ const getMOQ = (product) => {
 const CATEGORY_STRUCTURE = {
   'backpacks': { label: 'Backpack', sub: ['School', 'College', 'Laptop'] },
   'travelling-bag': { label: 'Luggage', sub: ['Duffle', 'Trekking', 'Hard Luggage'] },
-  'accessories': { label: 'Accessories', sub: ['Pouches', 'Lunch Bags', 'Shopping Bag'] }
+  'accessories': { label: 'Accessories', sub: ['Collection Bag', 'File Bag', 'Hand Bag', 'Pouches', 'Lunch Bags', 'Shopping Bag'] }
 };
 
 const CategoryPage = () => {
