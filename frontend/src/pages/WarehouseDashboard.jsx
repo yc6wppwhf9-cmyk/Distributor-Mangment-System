@@ -4,7 +4,7 @@ import {
   Package, Search, ChevronRight, X, RefreshCw, Truck, Printer,
   CheckSquare, Square, SlidersHorizontal, FileText, ImageIcon,
   Upload, Pencil, MessageSquare, ClipboardList, Calendar, ChevronDown,
-  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Bell
+  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Bell, ChevronLeft, ZoomIn
 } from 'lucide-react';
 import api from '@/utils/api';
 import { logout, getUser } from '@/utils/auth';
@@ -200,6 +200,19 @@ const WarehouseDashboard = () => {
   const [showNotifs, setShowNotifs]        = useState(false);
   const notifRef = useRef(null);
   const notifRefDesktop = useRef(null);
+  const [imgPreview, setImgPreview] = useState({ open: false, images: [], index: 0, name: '' });
+
+  const openImagePreview = (product, startIndex = 0) => {
+    const imgs = Array.isArray(product?.images) ? product.images.filter(Boolean) : [];
+    if (imgs.length === 0) return;
+    setImgPreview({ open: true, images: imgs, index: startIndex, name: product.name || 'Product' });
+  };
+  const closeImagePreview = () => setImgPreview(p => ({ ...p, open: false }));
+  const stepImagePreview = (dir) => setImgPreview(p => {
+    if (!p.images.length) return p;
+    const n = (p.index + dir + p.images.length) % p.images.length;
+    return { ...p, index: n };
+  });
 
   const user = getUser();
   const navigate = useNavigate();
@@ -231,6 +244,18 @@ const WarehouseDashboard = () => {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [showNotifs]);
+
+  // Keyboard controls for the full-image viewer
+  useEffect(() => {
+    if (!imgPreview.open) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeImagePreview();
+      else if (e.key === 'ArrowRight') stepImagePreview(1);
+      else if (e.key === 'ArrowLeft') stepImagePreview(-1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [imgPreview.open]);
 
   const openOrderById = useCallback(async (orderId) => {
     if (!orderId) return;
@@ -770,7 +795,17 @@ const WarehouseDashboard = () => {
                         level === 'out' ? 'border-red-200' : level === 'low' ? 'border-amber-200' : 'border-neutral-200'}`}>
                         <div className="flex items-center gap-4">
                           {product.images?.[0]
-                            ? <img src={product.images[0]} alt={product.name} className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
+                            ? <button type="button" onClick={() => openImagePreview(product, 0)}
+                                className="relative w-12 h-12 rounded-xl overflow-hidden flex-shrink-0 group/img focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                title="View full image">
+                                <img src={product.images[0]} alt={product.name} className="w-full h-full object-cover" />
+                                <span className="absolute inset-0 bg-black/0 group-hover/img:bg-black/40 flex items-center justify-center transition-colors">
+                                  <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover/img:opacity-100 transition-opacity" />
+                                </span>
+                                {product.images.length > 1 && (
+                                  <span className="absolute bottom-0 right-0 bg-black/60 text-white text-[8px] font-bold px-1 rounded-tl">{product.images.length}</span>
+                                )}
+                              </button>
                             : <div className="w-12 h-12 rounded-xl bg-neutral-100 flex items-center justify-center flex-shrink-0"><Package className="w-5 h-5 text-neutral-400" /></div>
                           }
                           <div className="min-w-0 flex-1">
@@ -911,9 +946,21 @@ const WarehouseDashboard = () => {
                       return (
                         <div key={idx} className="py-3 border-b border-neutral-100 last:border-0">
                           <div className="flex items-center justify-between">
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-bold text-neutral-900">{prod?.name || item.product_name || 'Product'}</p>
-                            <p className="text-xs text-neutral-400">Total Qty: <span className="font-black">{item.quantity}</span></p>
+                          <div className="flex items-center gap-3 flex-1 min-w-0">
+                            {prod?.images?.[0]
+                              ? <button type="button" onClick={() => openImagePreview(prod, 0)}
+                                  className="relative w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 group/oi focus:outline-none focus:ring-2 focus:ring-blue-500" title="View full image">
+                                  <img src={prod.images[0]} alt={prod.name} className="w-full h-full object-cover" />
+                                  <span className="absolute inset-0 bg-black/0 group-hover/oi:bg-black/40 flex items-center justify-center transition-colors">
+                                    <ZoomIn className="w-3.5 h-3.5 text-white opacity-0 group-hover/oi:opacity-100 transition-opacity" />
+                                  </span>
+                                </button>
+                              : <div className="w-11 h-11 rounded-lg bg-neutral-100 flex items-center justify-center flex-shrink-0"><Package className="w-4 h-4 text-neutral-300" /></div>
+                            }
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-neutral-900 truncate">{prod?.name || item.product_name || 'Product'}</p>
+                              <p className="text-xs text-neutral-400">Total Qty: <span className="font-black">{item.quantity}</span></p>
+                            </div>
                           </div>
                           <div className="flex items-center gap-3 flex-shrink-0">
                             <span className="text-sm font-black text-neutral-900">₹{Math.round(item.price * item.quantity).toLocaleString()}</span>
@@ -1106,6 +1153,42 @@ const WarehouseDashboard = () => {
             </div>
           </div>
         </>
+      )}
+
+      {/* ── Full Image Viewer ─────────────────────────────────────────────── */}
+      {imgPreview.open && (
+        <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4" onClick={closeImagePreview}>
+          <button onClick={closeImagePreview}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Close">
+            <X className="w-6 h-6" />
+          </button>
+          <div className="relative max-w-4xl w-full flex flex-col items-center" onClick={e => e.stopPropagation()}>
+            <img
+              src={imgPreview.images[imgPreview.index]}
+              alt={imgPreview.name}
+              className="max-h-[80vh] w-auto max-w-full object-contain rounded-2xl shadow-2xl"
+            />
+            <p className="mt-3 text-center text-sm font-bold text-white/90">{imgPreview.name}</p>
+            {imgPreview.images.length > 1 && (
+              <>
+                <button onClick={() => stepImagePreview(-1)}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Previous">
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+                <button onClick={() => stepImagePreview(1)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Next">
+                  <ChevronRight className="w-6 h-6" />
+                </button>
+                <div className="mt-2 flex items-center gap-1.5">
+                  {imgPreview.images.map((_, i) => (
+                    <button key={i} onClick={() => setImgPreview(p => ({ ...p, index: i }))}
+                      className={`w-2 h-2 rounded-full transition-colors ${i === imgPreview.index ? 'bg-white' : 'bg-white/40 hover:bg-white/60'}`} />
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
