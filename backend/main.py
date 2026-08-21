@@ -20,7 +20,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from .config import UPLOAD_DIR
 from .database import db, client, create_indexes
-from .routers import auth, categories, banners, products, cart, orders, admin, sales, reports, management, interakt_router, feedback, price_approvals
+from .routers import auth, categories, banners, products, cart, orders, admin, sales, reports, management, interakt_router, feedback, price_approvals, notifications
 
 logging.basicConfig(
     level=logging.INFO,
@@ -218,6 +218,7 @@ api_router.include_router(management.router)
 api_router.include_router(interakt_router.router)
 api_router.include_router(feedback.router)
 api_router.include_router(price_approvals.router)
+api_router.include_router(notifications.router)
 
 app.include_router(api_router)
 

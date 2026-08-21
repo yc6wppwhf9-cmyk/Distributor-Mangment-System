@@ -17,6 +17,7 @@ from ..config import UPLOAD_DIR
 from ..services.email_service import send_order_email
 from ..services.pdf_service import _generate_order_pdf_bytes
 from ..interakt_service import interakt_service
+from .notifications import notify_warehouse_new_order
 
 router = APIRouter()
 
@@ -483,10 +484,22 @@ async def create_order(
     cc_email = admin_email if salesperson_email and salesperson_email != admin_email else None
     background_tasks.add_task(send_order_email, order, primary_notif_email, cc_email)
 
-    # Warehouse email — new orders now go straight to the warehouse team for review/confirmation
-    warehouse_email = os.environ.get('WAREHOUSE_EMAIL') or admin_email
-    if warehouse_email and warehouse_email != primary_notif_email and warehouse_email != cc_email:
-        background_tasks.add_task(send_order_email, order, warehouse_email)
+    # Warehouse email — new orders go straight to the warehouse team for review/confirmation.
+    # Notify EVERY user with the warehouse role (not just a single hardcoded address).
+    already_emailed = {e for e in [primary_notif_email, cc_email] if e}
+    warehouse_users = await db.users.find(
+        {"role": "warehouse"}, {"_id": 0, "email": 1}
+    ).to_list(1000)
+    warehouse_emails = [u.get('email') for u in warehouse_users if u.get('email')]
+    # Fallback to the env address if no warehouse users are configured yet
+    if not warehouse_emails:
+        env_wh = os.environ.get('WAREHOUSE_EMAIL') or admin_email
+        if env_wh:
+            warehouse_emails = [env_wh]
+    for wh_email in warehouse_emails:
+        if wh_email and wh_email not in already_emailed:
+            background_tasks.add_task(send_order_email, order, wh_email)
+            already_emailed.add(wh_email)
 
     # Gather data needed for WhatsApp notification
     dist_phone = order_data.shipping_address.get('phone')
@@ -533,6 +546,16 @@ async def create_order(
             logging.error(f"Failed to send warehouse WhatsApp alert on placement: {e}")
 
     background_tasks.add_task(try_send_warehouse_placed_wa)
+
+    # In-portal notifications for every warehouse user (bell + deep link to the order)
+    background_tasks.add_task(
+        notify_warehouse_new_order,
+        order.id,
+        order_number,
+        current_user.name,
+        product_names,
+        f"{round(total_amount):,}",
+    )
 
     return order
 

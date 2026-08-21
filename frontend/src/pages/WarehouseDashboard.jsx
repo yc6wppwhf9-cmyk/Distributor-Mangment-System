@@ -4,7 +4,7 @@ import {
   Package, Search, ChevronRight, X, RefreshCw, Truck, Printer,
   CheckSquare, Square, SlidersHorizontal, FileText, ImageIcon,
   Upload, Pencil, MessageSquare, ClipboardList, Calendar, ChevronDown,
-  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu
+  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Bell
 } from 'lucide-react';
 import api from '@/utils/api';
 import { logout, getUser } from '@/utils/auth';
@@ -107,6 +107,70 @@ const printPackingSlip = (order) => {
   setTimeout(() => { w.print(); }, 400);
 };
 
+const colorSwatchBg = (c) => {
+  if (!c) return '#e5e5e5';
+  if (c.hex && typeof c.hex === 'string' && c.hex.includes('gradient')) return c.hex;
+  return c.hex || '#e5e5e5';
+};
+
+const timeAgo = (iso) => {
+  if (!iso) return '';
+  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+};
+
+const NotificationBell = ({ innerRef, notifications, unreadCount, open, setOpen, onItemClick, onMarkAll, dark }) => (
+  <div className="relative" ref={innerRef}>
+    <button
+      onClick={() => setOpen(o => !o)}
+      className={`relative p-2 rounded-xl transition-colors ${dark ? 'hover:bg-neutral-800 text-neutral-300' : 'hover:bg-neutral-100 text-neutral-600'}`}
+      aria-label="Notifications"
+    >
+      <Bell className="w-5 h-5" />
+      {unreadCount > 0 && (
+        <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-black">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      )}
+    </button>
+    {open && (
+      <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-neutral-200 z-[60] overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-100">
+          <span className="text-xs font-black uppercase tracking-widest text-neutral-900">Notifications</span>
+          {unreadCount > 0 && (
+            <button onClick={onMarkAll} className="text-[10px] font-bold text-blue-600 hover:text-blue-500 uppercase tracking-widest">Mark all read</button>
+          )}
+        </div>
+        <div className="max-h-96 overflow-y-auto">
+          {notifications.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-neutral-400 font-medium">No notifications yet</div>
+          ) : (
+            notifications.map(n => (
+              <button
+                key={n.id}
+                onClick={() => onItemClick(n)}
+                className={`w-full text-left px-4 py-3 border-b border-neutral-50 last:border-0 hover:bg-neutral-50 transition-colors ${n.read ? '' : 'bg-blue-50/60'}`}
+              >
+                <div className="flex items-start gap-2">
+                  {!n.read && <span className="mt-1.5 w-2 h-2 rounded-full bg-blue-500 flex-shrink-0" />}
+                  <div className={`min-w-0 flex-1 ${n.read ? 'pl-4' : ''}`}>
+                    <p className="text-xs font-black text-neutral-900 truncate">{n.title}</p>
+                    <p className="text-[11px] text-neutral-500 leading-snug mt-0.5 line-clamp-2">{n.message}</p>
+                    <p className="text-[10px] text-neutral-400 mt-1">{timeAgo(n.created_at)}</p>
+                  </div>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    )}
+  </div>
+);
+
 const WarehouseDashboard = () => {
   const [orders, setOrders]               = useState([]);
   const [loading, setLoading]             = useState(true);
@@ -132,9 +196,73 @@ const WarehouseDashboard = () => {
   const [stockSearch, setStockSearch]     = useState('');
   const [stockRefreshedAt, setStockRefreshedAt] = useState(null);
   const [sidebarOpen, setSidebarOpen]     = useState(false);
+  const [notifications, setNotifications]  = useState([]);
+  const [showNotifs, setShowNotifs]        = useState(false);
+  const notifRef = useRef(null);
+  const notifRefDesktop = useRef(null);
 
   const user = getUser();
   const navigate = useNavigate();
+
+  const unreadCount = notifications.filter(n => !n.read).length;
+
+  const fetchNotifications = useCallback(async () => {
+    try {
+      const res = await api.get('/notifications', { params: { limit: 50 } });
+      setNotifications(res.data || []);
+    } catch { /* non-critical */ }
+  }, []);
+
+  // Poll notifications every 30s so warehouse users see new orders promptly
+  useEffect(() => {
+    fetchNotifications();
+    const iv = setInterval(fetchNotifications, 30000);
+    return () => clearInterval(iv);
+  }, [fetchNotifications]);
+
+  // Close the notifications panel on outside click
+  useEffect(() => {
+    if (!showNotifs) return;
+    const handler = (e) => {
+      const inMobile = notifRef.current && notifRef.current.contains(e.target);
+      const inDesktop = notifRefDesktop.current && notifRefDesktop.current.contains(e.target);
+      if (!inMobile && !inDesktop) setShowNotifs(false);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showNotifs]);
+
+  const openOrderById = useCallback(async (orderId) => {
+    if (!orderId) return;
+    const existing = orders.find(o => o.id === orderId);
+    if (existing) { setSelectedOrder(existing); return; }
+    try {
+      const res = await api.get(`/orders/${orderId}`);
+      if (res.data) setSelectedOrder(res.data);
+    } catch { toast.error('Order not found'); }
+  }, [orders]);
+
+  const handleNotifClick = async (n) => {
+    if (!n.read) {
+      try { await api.post(`/notifications/${n.id}/read`); } catch { /* ignore */ }
+      setNotifications(prev => prev.map(x => x.id === n.id ? { ...x, read: true } : x));
+    }
+    setShowNotifs(false);
+    if (n.order_id) { setView('orders'); openOrderById(n.order_id); }
+  };
+
+  const markAllNotifsRead = async () => {
+    try { await api.post('/notifications/read-all'); } catch { /* ignore */ }
+    setNotifications(prev => prev.map(x => ({ ...x, read: true })));
+  };
+
+  // Deep-link: open an order directly from an email/WhatsApp link (?order=<id>)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oid = params.get('order');
+    if (oid) { setView('orders'); openOrderById(oid); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
@@ -386,7 +514,28 @@ const WarehouseDashboard = () => {
           <span className="text-sm font-black uppercase tracking-widest text-neutral-900">
             {view === 'orders' ? 'Orders' : 'Live Stock'}
           </span>
-          <div className="w-9" />
+          <NotificationBell
+            innerRef={notifRef}
+            notifications={notifications}
+            unreadCount={unreadCount}
+            open={showNotifs}
+            setOpen={setShowNotifs}
+            onItemClick={handleNotifClick}
+            onMarkAll={markAllNotifsRead}
+          />
+        </header>
+
+        {/* Top bar (desktop) — notification bell */}
+        <header className="hidden md:flex items-center justify-end px-8 py-3 bg-white border-b border-neutral-200">
+          <NotificationBell
+            innerRef={notifRefDesktop}
+            notifications={notifications}
+            unreadCount={unreadCount}
+            open={showNotifs}
+            setOpen={setShowNotifs}
+            onItemClick={handleNotifClick}
+            onMarkAll={markAllNotifsRead}
+          />
         </header>
 
         {/* Scrollable content */}
@@ -615,22 +764,40 @@ const WarehouseDashboard = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {filteredStock.map(product => {
                     const level = product.stock === 0 ? 'out' : product.stock <= 20 ? 'low' : 'ok';
+                    const colors = Array.isArray(product.colors) ? product.colors : [];
                     return (
-                      <div key={product.id} className={`bg-white rounded-2xl border p-4 flex items-center gap-4 ${
+                      <div key={product.id} className={`bg-white rounded-2xl border p-4 flex flex-col gap-3 ${
                         level === 'out' ? 'border-red-200' : level === 'low' ? 'border-amber-200' : 'border-neutral-200'}`}>
-                        {product.images?.[0]
-                          ? <img src={product.images[0]} alt={product.name} className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
-                          : <div className="w-12 h-12 rounded-xl bg-neutral-100 flex items-center justify-center flex-shrink-0"><Package className="w-5 h-5 text-neutral-400" /></div>
-                        }
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-black text-neutral-900 truncate">{product.name}</p>
-                          <p className="text-[10px] text-neutral-400 font-medium">{product.category}</p>
-                          <p className="text-[10px] text-neutral-500 font-bold mt-0.5">₹{Number(product.price || 0).toLocaleString('en-IN')}</p>
+                        <div className="flex items-center gap-4">
+                          {product.images?.[0]
+                            ? <img src={product.images[0]} alt={product.name} className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
+                            : <div className="w-12 h-12 rounded-xl bg-neutral-100 flex items-center justify-center flex-shrink-0"><Package className="w-5 h-5 text-neutral-400" /></div>
+                          }
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-black text-neutral-900 truncate">{product.name}</p>
+                            <p className="text-[10px] text-neutral-400 font-medium">{product.category}</p>
+                            <p className="text-[10px] text-neutral-500 font-bold mt-0.5">₹{Number(product.price || 0).toLocaleString('en-IN')}</p>
+                          </div>
+                          <div className="text-right flex-shrink-0">
+                            <p className={`text-2xl font-black leading-none ${level === 'out' ? 'text-red-500' : level === 'low' ? 'text-amber-500' : 'text-green-600'}`}>{product.stock}</p>
+                            <p className="text-[9px] font-black uppercase tracking-widest text-neutral-400 mt-0.5">units</p>
+                          </div>
                         </div>
-                        <div className="text-right flex-shrink-0">
-                          <p className={`text-2xl font-black leading-none ${level === 'out' ? 'text-red-500' : level === 'low' ? 'text-amber-500' : 'text-green-600'}`}>{product.stock}</p>
-                          <p className="text-[9px] font-black uppercase tracking-widest text-neutral-400 mt-0.5">units</p>
-                        </div>
+                        {colors.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-neutral-100">
+                            {colors.map((c, ci) => {
+                              const cs = Number(c.stock || 0);
+                              return (
+                                <span key={ci}
+                                  title={`${c.name || 'Colour'}: ${cs} in stock`}
+                                  className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${cs === 0 ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
+                                  <span className="w-3 h-3 rounded-full border border-neutral-300 flex-shrink-0" style={{ background: colorSwatchBg(c) }} />
+                                  {(c.name || 'Colour')}: {cs}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -740,8 +907,10 @@ const WarehouseDashboard = () => {
                     });
                     return Object.values(aggregated).map((item, idx) => {
                       const prod = stockData.find(p => p.id === item.product_id);
+                      const prodColors = Array.isArray(prod?.colors) ? prod.colors : [];
                       return (
-                        <div key={idx} className="flex items-center justify-between py-3 border-b border-neutral-100 last:border-0">
+                        <div key={idx} className="py-3 border-b border-neutral-100 last:border-0">
+                          <div className="flex items-center justify-between">
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-bold text-neutral-900">{prod?.name || item.product_name || 'Product'}</p>
                             <p className="text-xs text-neutral-400">Total Qty: <span className="font-black">{item.quantity}</span></p>
@@ -755,6 +924,25 @@ const WarehouseDashboard = () => {
                               </button>
                             )}
                           </div>
+                          </div>
+                          {prodColors.length > 0 && (
+                            <div className="mt-2">
+                              <p className="text-[9px] font-black uppercase tracking-widest text-neutral-400 mb-1">Available Colours in Stock</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {prodColors.map((c, ci) => {
+                                  const cs = Number(c.stock || 0);
+                                  return (
+                                    <span key={ci}
+                                      title={`${c.name || 'Colour'}: ${cs} in stock`}
+                                      className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${cs === 0 ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
+                                      <span className="w-3 h-3 rounded-full border border-neutral-300 flex-shrink-0" style={{ background: colorSwatchBg(c) }} />
+                                      {(c.name || 'Colour')}: {cs}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     });
