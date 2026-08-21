@@ -4,7 +4,7 @@ import {
   Package, Search, ChevronRight, X, RefreshCw, Truck, Printer,
   CheckSquare, Square, SlidersHorizontal, FileText, ImageIcon,
   Upload, Pencil, MessageSquare, ClipboardList, Calendar, ChevronDown,
-  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Bell, ChevronLeft, ZoomIn
+  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Bell, ChevronLeft, ZoomIn, Share2, Link2, Download
 } from 'lucide-react';
 import api from '@/utils/api';
 import { logout, getUser } from '@/utils/auth';
@@ -208,6 +208,50 @@ const WarehouseDashboard = () => {
     setImgPreview({ open: true, images: imgs, index: startIndex, name: product.name || 'Product' });
   };
   const closeImagePreview = () => setImgPreview(p => ({ ...p, open: false }));
+
+  // Share a product image with a distributor (native share sheet → WhatsApp etc.,
+  // with a copy-link fallback on desktop).
+  const shareImage = async (url, name) => {
+    if (!url) return;
+    const text = `${name || 'Product'} — Priority Bags`;
+    if (navigator.share) {
+      try {
+        // Try sharing the actual image file first (best on mobile / WhatsApp)
+        try {
+          const resp = await fetch(url);
+          const blob = await resp.blob();
+          const file = new File([blob], `${(name || 'product').replace(/[^\w]+/g, '_')}.jpg`, { type: blob.type || 'image/jpeg' });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: name, text });
+            return;
+          }
+        } catch { /* fall through to URL share */ }
+        await navigator.share({ title: name, text: `${text}\n${url}`, url });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // user cancelled
+      }
+    }
+    // Desktop fallback: copy the link
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success('Image link copied — paste it to the distributor');
+    } catch {
+      window.open(url, '_blank');
+    }
+  };
+
+  const shareOnWhatsApp = (url, name) => {
+    if (!url) return;
+    const msg = encodeURIComponent(`${name || 'Product'} — Priority Bags\n${url}`);
+    window.open(`https://wa.me/?text=${msg}`, '_blank');
+  };
+
+  const copyImageLink = async (url) => {
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); toast.success('Image link copied'); }
+    catch { window.open(url, '_blank'); }
+  };
   const stepImagePreview = (dir) => setImgPreview(p => {
     if (!p.images.length) return p;
     const n = (p.index + dir + p.images.length) % p.images.length;
@@ -1176,10 +1220,28 @@ const WarehouseDashboard = () => {
       {/* ── Full Image Viewer ─────────────────────────────────────────────── */}
       {imgPreview.open && (
         <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4" onClick={closeImagePreview}>
-          <button onClick={closeImagePreview}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Close">
-            <X className="w-6 h-6" />
-          </button>
+          <div className="absolute top-4 right-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
+            <button onClick={() => shareImage(imgPreview.images[imgPreview.index], imgPreview.name)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white text-neutral-900 hover:bg-neutral-100 text-xs font-black uppercase tracking-widest transition-colors" title="Share image with distributor">
+              <Share2 className="w-4 h-4" /> Share
+            </button>
+            <button onClick={() => shareOnWhatsApp(imgPreview.images[imgPreview.index], imgPreview.name)}
+              className="p-2 rounded-full bg-green-500 hover:bg-green-600 text-white transition-colors" title="Share on WhatsApp">
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51l-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg>
+            </button>
+            <button onClick={() => copyImageLink(imgPreview.images[imgPreview.index])}
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Copy image link">
+              <Link2 className="w-5 h-5" />
+            </button>
+            <a href={imgPreview.images[imgPreview.index]} target="_blank" rel="noreferrer"
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Open / download">
+              <Download className="w-5 h-5" />
+            </a>
+            <button onClick={closeImagePreview}
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="Close">
+              <X className="w-6 h-6" />
+            </button>
+          </div>
           <div className="relative max-w-4xl w-full flex flex-col items-center" onClick={e => e.stopPropagation()}>
             <img
               src={imgPreview.images[imgPreview.index]}
