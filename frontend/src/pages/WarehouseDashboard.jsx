@@ -790,6 +790,11 @@ const WarehouseDashboard = () => {
                   {filteredStock.map(product => {
                     const level = product.stock === 0 ? 'out' : product.stock <= 20 ? 'low' : 'ok';
                     const colors = Array.isArray(product.colors) ? product.colors : [];
+                    const colorStockSum = colors.reduce((s, c) => s + Number(c.stock || 0), 0);
+                    // Per-colour counts are only meaningful when the breakdown is populated.
+                    // If the product has stock but every colour reads 0, the split isn't tracked —
+                    // show the colours as available without a misleading "0".
+                    const colorStockKnown = colorStockSum > 0;
                     return (
                       <div key={product.id} className={`bg-white rounded-2xl border p-4 flex flex-col gap-3 ${
                         level === 'out' ? 'border-red-200' : level === 'low' ? 'border-amber-200' : 'border-neutral-200'}`}>
@@ -819,18 +824,24 @@ const WarehouseDashboard = () => {
                           </div>
                         </div>
                         {colors.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-neutral-100">
-                            {colors.map((c, ci) => {
-                              const cs = Number(c.stock || 0);
-                              return (
-                                <span key={ci}
-                                  title={`${c.name || 'Colour'}: ${cs} in stock`}
-                                  className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${cs === 0 ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
-                                  <span className="w-3 h-3 rounded-full border border-neutral-300 flex-shrink-0" style={{ background: colorSwatchBg(c) }} />
-                                  {(c.name || 'Colour')}: {cs}
-                                </span>
-                              );
-                            })}
+                          <div className="pt-2 border-t border-neutral-100">
+                            {!colorStockKnown && (
+                              <p className="text-[9px] font-black uppercase tracking-widest text-neutral-300 mb-1">Colours (per-colour stock not tracked)</p>
+                            )}
+                            <div className="flex flex-wrap gap-1.5">
+                              {colors.map((c, ci) => {
+                                const cs = Number(c.stock || 0);
+                                const dim = colorStockKnown && cs === 0;
+                                return (
+                                  <span key={ci}
+                                    title={colorStockKnown ? `${c.name || 'Colour'}: ${cs} in stock` : (c.name || 'Colour')}
+                                    className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${dim ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
+                                    <span className="w-3 h-3 rounded-full border border-neutral-300 flex-shrink-0" style={{ background: colorSwatchBg(c) }} />
+                                    {(c.name || 'Colour')}{colorStockKnown ? `: ${cs}` : ''}
+                                  </span>
+                                );
+                              })}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -972,24 +983,31 @@ const WarehouseDashboard = () => {
                             )}
                           </div>
                           </div>
-                          {prodColors.length > 0 && (
+                          {prodColors.length > 0 && (() => {
+                            const pColorSum = prodColors.reduce((s, c) => s + Number(c.stock || 0), 0);
+                            const pKnown = pColorSum > 0;
+                            return (
                             <div className="mt-2">
-                              <p className="text-[9px] font-black uppercase tracking-widest text-neutral-400 mb-1">Available Colours in Stock</p>
+                              <p className="text-[9px] font-black uppercase tracking-widest text-neutral-400 mb-1">
+                                {pKnown ? 'Available Colours in Stock' : 'Available Colours (per-colour stock not tracked)'}
+                              </p>
                               <div className="flex flex-wrap gap-1.5">
                                 {prodColors.map((c, ci) => {
                                   const cs = Number(c.stock || 0);
+                                  const dim = pKnown && cs === 0;
                                   return (
                                     <span key={ci}
-                                      title={`${c.name || 'Colour'}: ${cs} in stock`}
-                                      className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${cs === 0 ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
+                                      title={pKnown ? `${c.name || 'Colour'}: ${cs} in stock` : (c.name || 'Colour')}
+                                      className={`inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${dim ? 'border-neutral-200 text-neutral-300 line-through' : 'border-neutral-200 text-neutral-700'}`}>
                                       <span className="w-3 h-3 rounded-full border border-neutral-300 flex-shrink-0" style={{ background: colorSwatchBg(c) }} />
-                                      {(c.name || 'Colour')}: {cs}
+                                      {(c.name || 'Colour')}{pKnown ? `: ${cs}` : ''}
                                     </span>
                                   );
                                 })}
                               </div>
                             </div>
-                          )}
+                            );
+                          })()}
                         </div>
                       );
                     });
