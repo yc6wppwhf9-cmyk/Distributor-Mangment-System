@@ -766,6 +766,77 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                     logging.info(f"Mapped numbered variant without colors '{val}' to master '{matched_prod['name']}'")
                                     break
 
+                    # 3.6 Size-Family Rollup: numbered/coloured variant rows (e.g. "Diner 001 Tiffin
+                    # Bag Extra Large DM BLK") that should aggregate into a single size-based catalog
+                    # product (e.g. "Priority Diner Large") rather than being created/matched individually.
+                    if not targets:
+                        SIZE_KEYWORDS = ['EXTRA LARGE', 'LARGE', 'MEDIUM', 'SMALL']
+                        SIZE_FALLBACK_ALIAS = {'EXTRA LARGE': 'LARGE'}
+
+                        size_kw = None
+                        for kw in SIZE_KEYWORDS:
+                            if re.search(r'\b' + kw.replace(' ', r'\s+') + r'\b', val):
+                                size_kw = kw
+                                break
+
+                        if size_kw:
+                            base = re.sub(r'\b\d{3,}\b', '', val)
+                            base = re.sub(r'\b(' + '|'.join(MATERIAL_MARKERS) + r')\b', '', base)
+                            base = re.sub(r'\b(REL|GT|PLN|PRNT|VMM|READY|ECOMM)\b', '', base)
+                            base = re.sub(r'\b' + size_kw.replace(' ', r'\s+') + r'\b', '', base)
+
+                            base_tokens = base.split()
+                            while base_tokens and (base_tokens[-1] in COLOR_MAP or base_tokens[-1] in _COMMON_COLORS):
+                                base_tokens.pop()
+                            base = " ".join(base_tokens)
+                            base = re.sub(r'\b(TIFFIN BAG|LUNCH BAG|BAG)\b', '', base).strip()
+                            base = " ".join(base.split())
+
+                            base_no_prefix = base
+                            for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                if base.startswith(prefix):
+                                    base_no_prefix = base.replace(prefix, '', 1).strip()
+                                    break
+
+                            candidate_sizes = [size_kw]
+                            if size_kw in SIZE_FALLBACK_ALIAS:
+                                candidate_sizes.append(SIZE_FALLBACK_ALIAS[size_kw])
+
+                            matched_prod = None
+                            for fam in dict.fromkeys([f for f in [base, base_no_prefix] if f]):
+                                group_list = products_by_group.get(fam, [])
+                                if not group_list:
+                                    for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                        group_list = products_by_group.get(f"{prefix} {fam}", [])
+                                        if group_list: break
+                                if not group_list:
+                                    continue
+                                for csize in candidate_sizes:
+                                    size_matches = [p for p in group_list if csize in " ".join(str(p.get('name', '')).upper().split())]
+                                    if len(size_matches) == 1:
+                                        matched_prod = size_matches[0]
+                                        break
+                                if matched_prod:
+                                    break
+
+                            # Fallback: no design_group hit — scan all product names for the family word + size
+                            if not matched_prod:
+                                fam_word = next((t for t in (base_no_prefix or base).split() if len(t) > 2), None)
+                                if fam_word:
+                                    for csize in candidate_sizes:
+                                        cands = [
+                                            p for p in all_products
+                                            if fam_word in str(p.get('name', '')).upper()
+                                            and csize in " ".join(str(p.get('name', '')).upper().split())
+                                        ]
+                                        if len(cands) == 1:
+                                            matched_prod = cands[0]
+                                            break
+
+                            if matched_prod:
+                                targets.append((matched_prod, None))
+                                logging.info(f"Size-Family Rollup: '{val}' -> Product: '{matched_prod['name']}' (family='{base}', size='{size_kw}')")
+
             # 4. Family Mapping
             if not targets:
                 assorted_match = re.search(r'\b(ASSORTED|ASRTD|A/S|ASSORTTED|AAROTEED)\b', val if has_name else '')
