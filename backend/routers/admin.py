@@ -708,12 +708,18 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                     if check_name(f"{tb_no_num} ASSORTED"): return products_by_name[f"{tb_no_num} ASSORTED"]
                                     if check_name(f"PRIORITY {tb_no_num} ASSORTED"): return products_by_name[f"PRIORITY {tb_no_num} ASSORTED"]
 
-                                m = re.match(r'^(.*?)\s*\d{3,}.*$', tb)
+                                m = re.match(r'^(.*?)\s*(\d{3,}).*$', tb)
                                 if m:
                                     bg = m.group(1).strip()
+                                    num = m.group(2)
                                     if check_name(bg): return products_by_name[bg]
                                     if check_name(f"{bg} ASSORTED"): return products_by_name[f"{bg} ASSORTED"]
                                     if check_name(f"PRIORITY {bg} ASSORTED"): return products_by_name[f"PRIORITY {bg} ASSORTED"]
+                                    # Keep the design number but drop everything trailing it (e.g.
+                                    # ERP jargon like "W/o SHOLD CBM RETAIL") — catalog names for
+                                    # individually-numbered products are often just "{Family} {Number}".
+                                    if check_name(f"{bg} {num}"): return products_by_name[f"{bg} {num}"]
+                                    if check_name(f"PRIORITY {bg} {num}"): return products_by_name[f"PRIORITY {bg} {num}"]
                                     bg_compact = bg.replace(' ', '')
                                     if bg_compact != bg:
                                         if check_name(bg_compact): return products_by_name[bg_compact]
