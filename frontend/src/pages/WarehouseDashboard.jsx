@@ -4,11 +4,27 @@ import {
   Package, Search, ChevronRight, X, RefreshCw, Truck, Printer,
   CheckSquare, Square, SlidersHorizontal, FileText, ImageIcon,
   Upload, Pencil, MessageSquare, ClipboardList, Calendar, ChevronDown,
-  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu
+  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Share2
 } from 'lucide-react';
-import api from '@/utils/api';
+import api, { getImgUrl } from '@/utils/api';
 import { logout, getUser } from '@/utils/auth';
 import { useNavigate } from 'react-router-dom';
+
+const COLOR_HEX_MAP = {
+  'PINK': '#F472B6', 'TURQUOISE BLUE': '#2DD4BF', 'RED': '#EF4444',
+  'DARK GREY': '#575660', 'NAVY BLUE': '#1f214c', 'ROYAL BLUE': '#1D4ED8', 'YELLOW': '#FACC15',
+  'BLACK': '#141420', 'DARK GREEN': '#184836', 'MINT GREEN': '#6EE7B7', 'LIGHT PINK': '#FBCFE8',
+  'LAVENDER': '#A78BFA', 'BEIGE': '#F5F5DC', 'ARCTIC BLUE': '#93C5FD', 'SKY BLUE': '#7DD3FC',
+  'BLUSH PINK': '#F9A8D4', 'NEON ORANGE': '#FF5F1F', 'NEON GREEN': '#39FF14',
+  'LIGHT GREY': '#D1D5DB', 'PLUM': '#8E4585', 'MAROON': '#800000', 'BROWN': '#A52A2A',
+  'GREY': '#6B7280', 'WHITE': '#FFFFFF', 'OLIVE': '#808000', 'ORANGE': '#FB923C', 'PURPLE': '#7E22CE',
+  'CREAM': '#FFFDD0',
+};
+const getColorHex = (name) => {
+  if (!name) return '#94A3B8';
+  const upper = name.trim().toUpperCase();
+  return COLOR_HEX_MAP[upper] || '#94A3B8';
+};
 
 const STATUS_TABS = [
   { label: 'New Orders', value: 'processing' },
@@ -131,6 +147,7 @@ const WarehouseDashboard = () => {
   const [stockLoading, setStockLoading]   = useState(false);
   const [stockSearch, setStockSearch]     = useState('');
   const [stockRefreshedAt, setStockRefreshedAt] = useState(null);
+  const [sharingImage, setSharingImage]   = useState(null);
   const [sidebarOpen, setSidebarOpen]     = useState(false);
 
   const user = getUser();
@@ -166,6 +183,46 @@ const WarehouseDashboard = () => {
     } catch { toast.error('Failed to load stock'); }
     finally { setStockLoading(false); }
   }, []);
+
+  const downloadImage = async (imageUrl, productName) => {
+    try {
+      const response = await fetch(getImgUrl(imageUrl, 1200));
+      const blob = await response.blob();
+      const ext = blob.type?.split('/')[1] || 'jpg';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${productName.replace(/[^a-zA-Z0-9]/g, '_')}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch { toast.error('Download failed'); }
+  };
+
+  const shareImage = async (imageUrl, productName) => {
+    setSharingImage(imageUrl);
+    try {
+      const response = await fetch(getImgUrl(imageUrl, 1200));
+      const blob = await response.blob();
+      const ext = blob.type?.split('/')[1] || 'jpg';
+      const file = new File([blob], `${productName.replace(/[^a-zA-Z0-9]/g, '_')}.${ext}`, { type: blob.type });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: productName,
+          text: `Check out ${productName} from Priority Bags`,
+          files: [file],
+        });
+      } else {
+        downloadImage(imageUrl, productName);
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        toast.error('Share failed, downloading instead...');
+        downloadImage(imageUrl, productName);
+      }
+    } finally { setSharingImage(null); }
+  };
 
   useEffect(() => {
     fetchStock();
@@ -615,17 +672,45 @@ const WarehouseDashboard = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {filteredStock.map(product => {
                     const level = product.stock === 0 ? 'out' : product.stock <= 20 ? 'low' : 'ok';
+                    const hasImage = !!product.images?.[0];
                     return (
-                      <div key={product.id} className={`bg-white rounded-2xl border p-4 flex items-center gap-4 ${
+                      <div key={product.id} className={`relative bg-white rounded-2xl border p-4 flex items-center gap-4 ${
                         level === 'out' ? 'border-red-200' : level === 'low' ? 'border-amber-200' : 'border-neutral-200'}`}>
-                        {product.images?.[0]
-                          ? <img src={product.images[0]} alt={product.name} className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
-                          : <div className="w-12 h-12 rounded-xl bg-neutral-100 flex items-center justify-center flex-shrink-0"><Package className="w-5 h-5 text-neutral-400" /></div>
-                        }
+                        <div className="relative flex-shrink-0">
+                          {hasImage
+                            ? <img src={getImgUrl(product.images[0], 200)} alt={product.name} className="w-12 h-12 rounded-xl object-cover" />
+                            : <div className="w-12 h-12 rounded-xl bg-neutral-100 flex items-center justify-center"><Package className="w-5 h-5 text-neutral-400" /></div>
+                          }
+                          {hasImage && (
+                            <button
+                              onClick={() => shareImage(product.images[0], product.name)}
+                              disabled={sharingImage === product.images[0]}
+                              className="absolute -bottom-1.5 -right-1.5 bg-neutral-900 text-white rounded-full w-6 h-6 flex items-center justify-center shadow-md hover:bg-neutral-700 transition-colors disabled:opacity-50"
+                              title="Share image"
+                            >
+                              <Share2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-black text-neutral-900 truncate">{product.name}</p>
                           <p className="text-[10px] text-neutral-400 font-medium">{product.category}</p>
                           <p className="text-[10px] text-neutral-500 font-bold mt-0.5">₹{Number(product.price || 0).toLocaleString('en-IN')}</p>
+                          {product.colors && product.colors.length > 0 && (
+                            <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                              {product.colors.slice(0, 8).map((c, i) => (
+                                <div
+                                  key={i}
+                                  title={`${c.name || 'Color'}: ${c.stock ?? '?'} pcs`}
+                                  className="w-3.5 h-3.5 rounded-full border border-neutral-200 flex-shrink-0"
+                                  style={{ backgroundColor: getColorHex(c.name) }}
+                                />
+                              ))}
+                              {product.colors.length > 8 && (
+                                <span className="text-[9px] font-bold text-neutral-400">+{product.colors.length - 8}</span>
+                              )}
+                            </div>
+                          )}
                         </div>
                         <div className="text-right flex-shrink-0">
                           <p className={`text-2xl font-black leading-none ${level === 'out' ? 'text-red-500' : level === 'low' ? 'text-amber-500' : 'text-green-600'}`}>{product.stock}</p>
