@@ -720,6 +720,12 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                     # individually-numbered products are often just "{Family} {Number}".
                                     if check_name(f"{bg} {num}"): return products_by_name[f"{bg} {num}"]
                                     if check_name(f"PRIORITY {bg} {num}"): return products_by_name[f"PRIORITY {bg} {num}"]
+                                    # ERP often zero-pads the design number ("020") while the catalog
+                                    # doesn't ("20") — also try the number with leading zeros stripped.
+                                    num_int = str(int(num))
+                                    if num_int != num:
+                                        if check_name(f"{bg} {num_int}"): return products_by_name[f"{bg} {num_int}"]
+                                        if check_name(f"PRIORITY {bg} {num_int}"): return products_by_name[f"PRIORITY {bg} {num_int}"]
                                     bg_compact = bg.replace(' ', '')
                                     if bg_compact != bg:
                                         if check_name(bg_compact): return products_by_name[bg_compact]
