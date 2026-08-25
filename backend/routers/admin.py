@@ -786,8 +786,10 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                             color_found = True
                                             logging.info(f"Color Code Suffix Match ({strip_count} tokens): '{candidate}' -> Product: '{base}', Color: '{c_combined}'")
                                             break
-                                        elif strip_count == 1 and len(parts) > 1 and parts[-1] in COLOR_MAP:
-                                            break
+                                        # Note: deliberately no early break when strip_count==1 finds a
+                                        # valid single color code but no product match — a dual-color-code
+                                        # suffix (e.g. "LVD ARBL") needs strip_count==2 to be tried too,
+                                        # otherwise only one color of a two-color-code pair ever resolves.
                             if color_found: break
 
                     # 3.5 Fallback for Numbered Elements without colors
