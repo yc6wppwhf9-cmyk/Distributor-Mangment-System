@@ -530,8 +530,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             return " ".join(s.split())
 
         for p in all_products:
-            # Normalize Name: Upper, Strip, Single Space
-            raw_name = str(p.get('name', ''))
+            # Normalize Name: Upper, Strip, Single Space. Also collapse hyphens/underscores
+            # to spaces here, matching the same normalization applied to the Excel row's
+            # name below — otherwise a product name containing a hyphen (e.g. a colour pair
+            # baked into the name like "FD-LPNK") can never exact-match its own ERP row.
+            raw_name = str(p.get('name', '')).replace('-', ' ').replace('_', ' ')
             name_key = canon_category(" ".join(raw_name.strip().upper().split()))
             if name_key: products_by_name[name_key] = p
 
@@ -545,10 +548,21 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         not_found = []
         low_stock_items = []
 
-        # 1.5 Fetch Transit Stock — orders in processing/confirmed are not yet in ERP
+        # 1.5 Fetch Transit Stock — orders in processing/confirmed are not yet in ERP.
+        # `is_punched` is meant to flip True once an order is confirmed/shipped in the
+        # portal, but in practice nobody updates order status here, so it never flips.
+        # Without a cutoff, every order ever placed would be treated as "still pending
+        # in ERP" forever, and its quantity would be subtracted from every future stock
+        # sync on top of all earlier syncs — an unbounded, ever-growing under-count.
+        # Instead, only treat an order as still-pending-in-ERP for a short window after
+        # it was placed (matching real fulfillment turnaround); after that, assume ERP
+        # has caught up on its own even though the portal was never told so explicitly.
+        TRANSIT_WINDOW_DAYS = int(os.environ.get('TRANSIT_STOCK_WINDOW_DAYS', '2'))
+        transit_cutoff = (datetime.now(timezone.utc) - timedelta(days=TRANSIT_WINDOW_DAYS)).isoformat()
         transit_orders = await db.orders.find({
             "status": {"$in": ["processing", "confirmed"]},
-            "is_punched": {"$ne": True}  # Only deduct orders NOT yet marked as punched/in-ERP
+            "is_punched": {"$ne": True},  # Only deduct orders NOT yet marked as punched/in-ERP
+            "created_at": {"$gte": transit_cutoff}
         }).to_list(None)
 
         transit_stock = {}  # { product_id: { color_name: total_qty } }
@@ -669,6 +683,22 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                     no_pref = b.replace(prefix, '', 1).strip()
                                     break
                             if no_pref != b and check_name(no_pref): return products_by_name[no_pref]
+
+                            # Try appending "ASSORTED" directly with the design number intact —
+                            # catalog names like "{Family} {Number} {Category} Assorted" keep the
+                            # number before the suffix, unlike the number-stripped ASSORTED checks below.
+                            if check_name(f"{b} ASSORTED"): return products_by_name[f"{b} ASSORTED"]
+                            if no_pref != b and check_name(f"{no_pref} ASSORTED"): return products_by_name[f"{no_pref} ASSORTED"]
+                            if check_name(f"PRIORITY {no_pref} ASSORTED"): return products_by_name[f"PRIORITY {no_pref} ASSORTED"]
+
+                            # Strip trailing category/bag-type words (e.g. "COLLEGE BAG") so a bare
+                            # "{Family} {Number}" catalog name can still match a fully descriptive row.
+                            for tb in [b, no_pref]:
+                                no_cat = re.sub(r'\b(COLLEGE BAG|LAPTOP BACKPACK|LAPTOP BAG|SCHOOL BAG|DUFFLE BAG|DUFFEL BAG|GYM BAG|BACKPACK|TREKKING BAG|TREKKING|TRAVELLING BAG|SHOPPING BAG|COLLECTION BAG|POUCH BAG|TIFFIN BAG LARGE|TIFFIN BAG|LUNCH BAG LARGE|LUNCH BAG BIG|LUNCH BAG SMALL|LUNCH BAG|SLING BAG|DAYPACK|FOAM FILE BAG|FILE BAG|BAG)\b', '', tb).strip()
+                                no_cat = " ".join(no_cat.split())
+                                if no_cat != tb:
+                                    if check_name(no_cat): return products_by_name[no_cat]
+                                    if check_name(f"{no_cat} ASSORTED"): return products_by_name[f"{no_cat} ASSORTED"]
 
                             for tb in [b, no_pref]:
                                 tb_no_num = re.sub(r'\s*\d{3,}\s*', ' ', tb).strip()

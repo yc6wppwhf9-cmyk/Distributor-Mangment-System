@@ -1,4 +1,4 @@
-const CACHE_NAME = 'priority-portal-v2-dynamic';
+const CACHE_NAME = 'priority-portal-v3-dynamic';
 const urlsToCache = [
     '/manifest.json',
     '/Priority Logo.png',
@@ -48,6 +48,14 @@ self.addEventListener('fetch', event => {
                     return caches.match(request) || caches.match('/index.html');
                 })
         );
+        return;
+    }
+
+    // API/XHR/fetch calls (e.g. GET /products) have no `destination` — always hit the
+    // network for these so stock/price changes show up immediately instead of being
+    // served from an indefinitely stale cache.
+    if (!request.destination) {
+        event.respondWith(fetch(request));
         return;
     }
 
