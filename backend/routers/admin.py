@@ -643,8 +643,24 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             targets.append((products_by_name[no_category_val], None))
                             logging.info(f"Mapped category-stripped variant '{val}' to master '{no_category_val}'")
 
-                        # Numbered variant -> ASSORTED/COMBO ASSORTED routing
-                        if not targets:
+                        # Numbered variant -> ASSORTED/COMBO ASSORTED routing.
+                        # Skip this when the row still has a recognizable trailing colour —
+                        # this routing discards everything after the design number (colour
+                        # included), so a row like "Daylite 007 College Bag BLK" would map to
+                        # the right product but with NO colour attached, leaving every colour
+                        # entry at 0 even though the total stock is correct. Let step 3 (colour-
+                        # aware matching) handle those instead.
+                        trailing_has_color = False
+                        if no_category_val:
+                            tokens = no_category_val.split()
+                            if tokens and tokens[-1] in COLOR_MAP:
+                                trailing_has_color = True
+                            else:
+                                upper_val = no_category_val.upper()
+                                if any(upper_val.endswith(' ' + cn) for cn in _COMMON_COLORS):
+                                    trailing_has_color = True
+
+                        if not targets and not trailing_has_color:
                             has_combo = bool(re.search(r'\bCOMBO\b', val))
                             num_match = re.match(r'^(.*?)\s*\d{3,}.*$', no_category_val)
                             if num_match:
