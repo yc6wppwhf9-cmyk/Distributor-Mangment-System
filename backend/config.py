@@ -50,7 +50,7 @@ COLOR_CODE_MAP = {
     'N GRN': 'Neon Green', 'NGRN': 'Neon Green', 'L P GRN': 'Light Parrot Green', 'LPGRN': 'Light Parrot Green',
     'LGR': 'Light Grey', 'GRY': 'Grey', 'FD': 'Future Dusk', 'L FD': 'Light Future Dusk', 'LFD': 'Light Future Dusk',
     'PLM': 'Plum', 'MRON': 'Maroon', 'BRWN': 'Brown', 'MUD BRWN': 'Mud Brown', 'MUDBRWN': 'Mud Brown',
-    'ORG': 'Orange', 'PUR': 'Purple', 'RYB': 'Royal Blue', 'MAR': 'Maroon', 'OLV': 'Olive', 'TAN': 'Tan', 'WHT': 'White', 'CRM': 'Cream'
+    'ORG': 'Orange', 'ORNG': 'Orange', 'PUR': 'Purple', 'RYB': 'Royal Blue', 'MAR': 'Maroon', 'OLV': 'Olive', 'TAN': 'Tan', 'WHT': 'White', 'CRM': 'Cream'
 }
 COLOR_MAP = COLOR_CODE_MAP  # Alias for backward compatibility in stock processing
 COMMON_COLORS = [c.upper() for c in set(COLOR_CODE_MAP.values())]  # List of full color names for suffix matching
