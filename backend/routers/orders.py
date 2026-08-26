@@ -483,10 +483,18 @@ async def create_order(
     cc_email = admin_email if salesperson_email and salesperson_email != admin_email else None
     background_tasks.add_task(send_order_email, order, primary_notif_email, cc_email)
 
-    # Warehouse email — new orders now go straight to the warehouse team for review/confirmation
-    warehouse_email = os.environ.get('WAREHOUSE_EMAIL') or admin_email
-    if warehouse_email and warehouse_email != primary_notif_email and warehouse_email != cc_email:
-        background_tasks.add_task(send_order_email, order, warehouse_email)
+    # Warehouse email — new orders now go straight to the warehouse team for review/confirmation.
+    # Send to every user with the warehouse role, not just the single WAREHOUSE_EMAIL env var,
+    # so all warehouse accounts stay in the loop.
+    warehouse_users = await db.users.find({"role": "warehouse"}, {"_id": 0, "email": 1}).to_list(None)
+    warehouse_emails = {u["email"] for u in warehouse_users if u.get("email")}
+    if not warehouse_emails:
+        fallback_warehouse_email = os.environ.get('WAREHOUSE_EMAIL') or admin_email
+        if fallback_warehouse_email:
+            warehouse_emails = {fallback_warehouse_email}
+    for warehouse_email in warehouse_emails:
+        if warehouse_email != primary_notif_email and warehouse_email != cc_email:
+            background_tasks.add_task(send_order_email, order, warehouse_email)
 
     # Gather data needed for WhatsApp notification
     dist_phone = order_data.shipping_address.get('phone')
