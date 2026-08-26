@@ -1046,6 +1046,12 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     if not data['colors']:
                         new_total_stock = net_main
+                        # Product matched via an exact/name-level match with no colour
+                        # extracted (e.g. colour baked into the product name itself). If
+                        # there's exactly one colour on record, it unambiguously IS the
+                        # stock — otherwise it'd sit at 0 forever despite a correct total.
+                        if len(final_colors) == 1:
+                            final_colors[0]['stock'] = net_main
                     else:
                         new_total_stock += net_main
 
