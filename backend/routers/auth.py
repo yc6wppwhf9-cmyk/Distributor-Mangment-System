@@ -92,6 +92,18 @@ async def login(request: Request, credentials: UserLogin):
     if isinstance(user_obj.created_at, str):
         user_obj.created_at = datetime.fromisoformat(user_obj.created_at)
 
+    login_time = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one({"id": user_obj.id}, {"$set": {"last_login": login_time}})
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "action": "user_login",
+        "target_id": user_obj.id,
+        "target_name": user_obj.name,
+        "target_role": user_obj.role,
+        "ip_address": request.client.host if request.client else None,
+        "timestamp": login_time,
+    })
+
     access_token = create_access_token(data={"sub": user_obj.id, "email": user_obj.email})
     return Token(access_token=access_token, token_type="bearer", user=user_obj)
 
