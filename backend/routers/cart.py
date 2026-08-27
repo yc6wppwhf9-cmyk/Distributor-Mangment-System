@@ -12,24 +12,36 @@ router = APIRouter()
 
 def get_moq_for_product(product: dict) -> int:
     # 1. Honor product-specific MOQ if it's explicitly set in the database (default is 1)
+    moq = None
     p_moq = product.get('moq')
     if p_moq is not None:
         try:
             val = int(p_moq)
             if val > 1:
-                return val
+                moq = val
         except (ValueError, TypeError):
             pass
 
-    # 2. Fallback to category-based defaults
-    category = (product.get('category') or '').lower()
-    sub_category = (product.get('sub_category') or '').lower()
+    if moq is None:
+        # 2. Fallback to category-based defaults
+        category = (product.get('category') or '').lower()
+        sub_category = (product.get('sub_category') or '').lower()
 
-    if 'laptop' in category or 'laptop' in sub_category:
-        return 45
-    if 'luggage' in category or 'luggage' in sub_category:
-        return 1
-    return 60
+        if 'laptop' in category or 'laptop' in sub_category:
+            moq = 45
+        elif 'luggage' in category or 'luggage' in sub_category:
+            moq = 1
+        else:
+            moq = 60
+
+    # 3. Clearance rule: if remaining stock can't meet the configured MOQ,
+    # the only orderable quantity is the entire remaining stock (take-all-or-nothing),
+    # not any smaller quantity.
+    stock = product.get('stock', 0)
+    if stock < moq:
+        return stock
+
+    return moq
 
 
 @router.get("/cart", response_model=Cart)

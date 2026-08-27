@@ -9,10 +9,19 @@ import { isAuthenticated } from '../utils/auth';
 import { motion, AnimatePresence } from 'framer-motion';
 
 const getMOQ = (product) => {
-  const sub = (product.sub_category || '').toLowerCase();
-  if (sub.includes('laptop')) return 45;
-  if ((product.category || '').includes('travelling')) return 1;
-  return 60;
+  let moq;
+  if (product.moq && product.moq > 1) moq = product.moq;
+  else {
+    const cat = (product.category || '').toLowerCase();
+    const sub = (product.sub_category || '').toLowerCase();
+    if (cat.includes('laptop') || sub.includes('laptop')) moq = 45;
+    else if (cat.includes('luggage') || cat.includes('travelling') || sub.includes('luggage')) moq = 1;
+    else moq = 60;
+  }
+  // Clearance rule: if remaining stock can't meet the configured MOQ,
+  // the only orderable quantity is the entire remaining stock.
+  if ((product.stock ?? 0) < moq) return product.stock ?? 0;
+  return moq;
 };
 
 // Define the strict category structure to align frontend with user request

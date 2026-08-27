@@ -158,12 +158,19 @@ const ProductDetail = () => {
 
   const getMinOrderQty = () => {
     if (!product) return 60;
-    if (product.moq && product.moq > 1) return product.moq;
-    const cat = product.category?.toLowerCase() || '';
-    const sub = product.sub_category?.toLowerCase() || '';
-    if (cat.includes('laptop') || sub.includes('laptop')) return 45;
-    if (cat.includes('luggage') || sub.includes('luggage')) return 1;
-    return 60;
+    let moq;
+    if (product.moq && product.moq > 1) moq = product.moq;
+    else {
+      const cat = product.category?.toLowerCase() || '';
+      const sub = product.sub_category?.toLowerCase() || '';
+      if (cat.includes('laptop') || sub.includes('laptop')) moq = 45;
+      else if (cat.includes('luggage') || sub.includes('luggage')) moq = 1;
+      else moq = 60;
+    }
+    // Clearance rule: if remaining stock can't meet the configured MOQ,
+    // the only orderable quantity is the entire remaining stock.
+    if ((product.stock ?? 0) < moq) return product.stock ?? 0;
+    return moq;
   };
 
   const minOrderQty = product ? getMinOrderQty() : 60;
@@ -652,6 +659,9 @@ const ProductDetail = () => {
                     <div key={i} className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900">
                       <div className="w-2 h-2 rounded-full border border-white/20 flex-shrink-0" style={{ background: getColorBackground(c.name, c.hex || c.code) }} />
                       <span className="text-[10px] font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">{formatColorName(c.name)}</span>
+                      {c.stock !== undefined && (
+                        <span className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500">· {c.stock}</span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -875,7 +885,7 @@ const ProductDetail = () => {
                   return (
                     <div
                       key={i}
-                      title={formatColorName(c.name)}
+                      title={`${formatColorName(c.name)}${c.stock !== undefined ? ` - ${c.stock} in stock` : ''}`}
                       className={`relative flex-shrink-0 w-8 h-8 rounded-xl border-2 border-neutral-200 dark:border-neutral-700 ${isOutOfStock ? 'opacity-30 grayscale' : 'opacity-90'}`}
                       style={{ background: getColorBackground(c.name, c.code || c.hex) }}
                     >
