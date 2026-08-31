@@ -74,6 +74,7 @@ const CategoryPage = () => {
     setLoading(true);
     try {
       const isNewArrivals = slug === 'new-arrivals';
+      const isAll = slug === 'all';
 
       let categoryData = null;
       if (CATEGORY_STRUCTURE[slug]) {
@@ -87,10 +88,14 @@ const CategoryPage = () => {
       const requests = [
         isNewArrivals
           ? Promise.resolve({ data: { name: 'New Arrivals', sub_categories: [] } })
+          : isAll
+          ? Promise.resolve({ data: { name: 'Latest Collection', sub_categories: [] } })
           : api.get(`/categories/${slug}`).catch(() => ({ data: categoryData })), // Fallback to hardcoded if API fails
         api.get(`/products`, {
           params: isNewArrivals
             ? { is_new: true, is_upcoming: false, include_out_of_stock: true }
+            : isAll
+            ? { is_upcoming: false, include_out_of_stock: true }
             : { category: slug, is_upcoming: false, include_out_of_stock: true }
         })
       ];

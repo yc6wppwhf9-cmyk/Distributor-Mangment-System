@@ -325,15 +325,13 @@ async def update_product(product_id: str, product_data: ProductCreate, backgroun
 
     update_data = product_data.model_dump()
 
-    # Auto-distribute stock across colors on update
-    total_stock = update_data.get('stock', 0)
-    colors = update_data.get('colors', [])
-    if colors and total_stock > 0:
-        n = len(colors)
-        base = total_stock // n
-        rem = total_stock % n
-        for idx, c in enumerate(colors):
-            c['stock'] = base + (1 if idx < rem else 0)
+    # NOTE: stock is NOT auto-distributed evenly across colors here. The admin edit
+    # form only has a single Total Stock field with no per-color inputs, so blindly
+    # splitting the total evenly on every save silently overwrote the real, ERP-synced
+    # per-color breakdown any time a product was saved for an unrelated reason (e.g.
+    # reordering images). Per-color stock is authoritative from the stock sync; this
+    # endpoint only touches it if the submitted colors already carry their own values
+    # (i.e. came from the existing product unchanged), which they do by default.
 
     # Detect removed images and wipe from Cloudinary
     existing_images = existing.get('images', [])
