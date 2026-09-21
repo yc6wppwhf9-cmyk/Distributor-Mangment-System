@@ -291,10 +291,11 @@ class ProductCreate(BaseModel):
     moq: int = Field(default=1, ge=1)
 
 class CartItem(BaseModel):
-    product_id: str
-    quantity: int = Field(ge=1, le=10000)
-    color: str = Field(min_length=1, max_length=100)
-    price: float = Field(ge=0)
+    model_config = ConfigDict(extra="ignore")
+    product_id: Optional[str] = None
+    quantity: int = Field(default=1, ge=0)
+    color: Optional[str] = Field(default="Standard")
+    price: float = Field(default=0.0, ge=0)
     product_name: Optional[str] = Field(default=None, max_length=200)
     product_image: Optional[str] = None
 
@@ -308,20 +309,20 @@ class Cart(BaseModel):
 class Order(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    order_number: str
-    user_id: str
-    user_email: str
-    user_name: str
-    items: List[CartItem]
-    total_amount: float
+    order_number: Optional[str] = None
+    user_id: Optional[str] = None
+    user_email: Optional[str] = None
+    user_name: Optional[str] = None
+    items: List[CartItem] = Field(default_factory=list)
+    total_amount: float = Field(default=0.0)
     status: str = "processing"  # processing, confirmed, shipped, cancelled
-    is_punched: bool = False
-    shipping_address: dict
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    is_punched: Optional[bool] = False
+    shipping_address: Optional[dict] = Field(default_factory=dict)
+    created_at: Optional[Any] = None
     lr_no: Optional[str] = None
     lr_document_url: Optional[str] = None
     warehouse_notes: Optional[str] = None
-    shipped_at: Optional[datetime] = None
+    shipped_at: Optional[Any] = None
 
 class OrderCreate(BaseModel):
     items: List[CartItem] = Field(min_length=1)
@@ -2762,8 +2763,10 @@ async def get_orders(
     current_user: User = Depends(get_current_user),
     status: Optional[str] = None,
     search: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
     page: int = 1,
-    limit: int = 50
+    limit: int = 500
 ):
     query = {}
     if current_user.role == "distributor":
@@ -2776,8 +2779,15 @@ async def get_orders(
         dist_ids = [d["id"] for d in my_distributors]
         query['user_id'] = {"$in": dist_ids}
 
-    if status:
+    if status and status != 'all':
         query['status'] = status
+
+    if from_date or to_date:
+        query['created_at'] = {}
+        if from_date:
+            query['created_at']['$gte'] = from_date
+        if to_date:
+            query['created_at']['$lte'] = f"{to_date}T23:59:59.999999"
 
     if search:
         import re as _re
@@ -2787,14 +2797,38 @@ async def get_orders(
         query["$or"] = [
             {"order_number": {"$regex": safe_search, "$options": "i"}},
             {"user_name": {"$regex": safe_search, "$options": "i"}},
-            {"user_email": {"$regex": safe_search, "$options": "i"}}
+            {"user_email": {"$regex": safe_search, "$options": "i"}},
+            {"lr_no": {"$regex": safe_search, "$options": "i"}}
         ]
 
     skip = (page - 1) * limit
     orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
     for order in orders:
-        if isinstance(order['created_at'], str):
-            order['created_at'] = datetime.fromisoformat(order['created_at'])
+        if 'created_at' in order and order['created_at'] is not None:
+            if isinstance(order['created_at'], str):
+                try:
+                    order['created_at'] = datetime.fromisoformat(order['created_at'].replace('Z', '+00:00'))
+                except Exception:
+                    pass
+        if 'shipped_at' in order and order['shipped_at'] is not None:
+            if isinstance(order['shipped_at'], str):
+                try:
+                    order['shipped_at'] = datetime.fromisoformat(order['shipped_at'].replace('Z', '+00:00'))
+                except Exception:
+                    pass
+        if not order.get('shipping_address') or not isinstance(order.get('shipping_address'), dict):
+            order['shipping_address'] = {}
+        if not order.get('items') or not isinstance(order.get('items'), list):
+            order['items'] = []
+        else:
+            for itm in order['items']:
+                if isinstance(itm, dict):
+                    if not itm.get('color'):
+                        itm['color'] = 'Standard'
+                    if not itm.get('quantity'):
+                        itm['quantity'] = 1
+                    if itm.get('price') is None:
+                        itm['price'] = 0.0
     return orders
 
 @api_router.get("/orders/{order_id}", response_model=Order)
@@ -2806,8 +2840,20 @@ async def get_order(order_id: str, current_user: User = Depends(get_current_user
     if current_user.role == "distributor" and order['user_id'] != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if isinstance(order['created_at'], str):
-        order['created_at'] = datetime.fromisoformat(order['created_at'])
+    if 'created_at' in order and order['created_at'] is not None:
+        if isinstance(order['created_at'], str):
+            try:
+                order['created_at'] = datetime.fromisoformat(order['created_at'].replace('Z', '+00:00'))
+            except Exception:
+                pass
+    if 'shipped_at' in order and order['shipped_at'] is not None:
+        if isinstance(order['shipped_at'], str):
+            try:
+                order['shipped_at'] = datetime.fromisoformat(order['shipped_at'].replace('Z', '+00:00'))
+            except Exception:
+                pass
+    if not order.get('shipping_address') or not isinstance(order.get('shipping_address'), dict):
+        order['shipping_address'] = {}
     return Order(**order)
 
 @api_router.put("/orders/{order_id}/status")
@@ -3168,8 +3214,8 @@ async def cancel_order(order_id: str, current_user: User = Depends(get_current_u
     if order.get('status') == 'shipped':
         raise HTTPException(status_code=400, detail="Shipped orders cannot be cancelled")
     
-    if current_user.role == "sales" and order.get('status') != 'processing':
-        raise HTTPException(status_code=400, detail="Sales can only cancel processing orders")
+    if current_user.role in ["sales", "distributor"] and order.get('status') != 'processing':
+        raise HTTPException(status_code=400, detail="Only processing orders can be cancelled")
     
     if order.get('status') == 'cancelled':
         return {"message": "Order already cancelled"}
@@ -3820,6 +3866,9 @@ async def get_stats(current_user: User = Depends(get_current_user)):
         total_products = await db.products.count_documents({})
         total_distributors = await db.users.count_documents({"role": "distributor"})
         processing_orders = await db.orders.count_documents({"status": "processing"})
+        confirmed_orders = await db.orders.count_documents({"status": "confirmed"})
+        shipped_orders = await db.orders.count_documents({"status": "shipped"})
+        cancelled_orders = await db.orders.count_documents({"status": "cancelled"})
 
         # Calculate total revenue (Confirmed, Shipped) using Aggregation
         pipeline = [
@@ -3834,19 +3883,30 @@ async def get_stats(current_user: User = Depends(get_current_user)):
             "total_products": total_products,
             "total_distributors": total_distributors,
             "processing_orders": processing_orders,
+            "confirmed_orders": confirmed_orders,
+            "shipped_orders": shipped_orders,
+            "cancelled_orders": cancelled_orders,
             "total_revenue": total_revenue
         }
     else:
         total_orders = await db.orders.count_documents({"user_id": current_user.id})
         processing_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "processing"})
+        confirmed_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "confirmed"})
+        shipped_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "shipped"})
+        cancelled_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "cancelled"})
 
-        orders = await db.orders.find({"user_id": current_user.id, "status": {"$ne": "cancelled"}}, {"_id": 0, "total_amount": 1}).to_list(10000)
+        orders = await db.orders.find({"user_id": current_user.id, "status": {"$ne": "cancelled"}}, {"_id": 0, "total_amount": 1, "items": 1}).to_list(10000)
         total_spent = sum(order.get('total_amount', 0) for order in orders)
+        total_items = sum(sum(item.get('quantity', 0) for item in order.get('items', [])) for order in orders)
 
         return {
             "total_orders": total_orders,
             "processing_orders": processing_orders,
-            "total_spent": total_spent
+            "confirmed_orders": confirmed_orders,
+            "shipped_orders": shipped_orders,
+            "cancelled_orders": cancelled_orders,
+            "total_spent": total_spent,
+            "total_items": total_items
         }
 
 # Shared Logic for Stock Processing

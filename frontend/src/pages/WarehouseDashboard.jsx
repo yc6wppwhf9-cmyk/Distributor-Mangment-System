@@ -149,14 +149,31 @@ const WarehouseDashboard = () => {
   const [stockRefreshedAt, setStockRefreshedAt] = useState(null);
   const [sharingImage, setSharingImage]   = useState(null);
   const [sidebarOpen, setSidebarOpen]     = useState(false);
+  const [allCounts, setAllCounts]         = useState({});
 
   const user = getUser();
   const navigate = useNavigate();
 
+  const fetchCounts = useCallback(async () => {
+    try {
+      const res = await api.get('/orders', { params: { limit: 500 } });
+      const data = Array.isArray(res.data) ? res.data : [];
+      const c = { processing: 0, confirmed: 0, shipped: 0, cancelled: 0, all: data.length };
+      data.forEach(o => {
+        if (c[o.status] !== undefined) c[o.status]++;
+      });
+      setAllCounts(c);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    fetchCounts();
+  }, [fetchCounts]);
+
   const fetchOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const params = { limit: 200 };
+      const params = { limit: 500 };
       if (activeTab !== 'all') params.status = activeTab;
       if (search.trim()) params.search = search.trim();
       if (dateFilter.from) params.from_date = dateFilter.from;
@@ -235,7 +252,7 @@ const WarehouseDashboard = () => {
     }
   }, [view, fetchStock]);
 
-  const counts = orders.reduce((acc, o) => { acc[o.status] = (acc[o.status] || 0) + 1; return acc; }, {});
+  const counts = allCounts;
 
   const confirmedOrders      = orders.filter(o => o.status === 'confirmed');
   const allConfirmedSelected = confirmedOrders.length > 0 && confirmedOrders.every(o => selectedIds.has(o.id));
@@ -265,6 +282,7 @@ const WarehouseDashboard = () => {
       await api.put(`/orders/${order.id}/status`, null, { params: { status: 'confirmed' } });
       toast.success(`Order #${order.order_number} confirmed`);
       fetchOrders();
+      fetchCounts();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to confirm order');
     }
@@ -291,6 +309,7 @@ const WarehouseDashboard = () => {
       setShipDialog({ open: false, orders: [] });
       setSelectedIds(new Set());
       fetchOrders();
+      fetchCounts();
     } catch (err) { toast.error(err.response?.data?.detail || 'Failed to ship'); }
     finally { setShipping(false); }
   };

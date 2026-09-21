@@ -128,6 +128,7 @@ const AdminDashboard = () => {
   const [confirmState, setConfirmState] = useState({ open: false, title: '', description: '', onConfirm: () => { }, type: 'danger' });
   const [dateFilter, setDateFilter] = useState({ start: '', end: '' });
   const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
   const [editingPriceOrder, setEditingPriceOrder] = useState(null);
   const [newPrice, setNewPrice] = useState('');
   const [banners, setBanners] = useState([]);
@@ -203,7 +204,7 @@ const AdminDashboard = () => {
 
       if (activeTab === 'orders') {
         const [ordRes, prodRes] = await Promise.all([
-          api.get('/orders').catch(err => { toast.error("Orders load failed"); return { data: [] }; }),
+          api.get('/orders', { params: { limit: 500 } }).catch(err => { toast.error("Orders load failed"); return { data: [] }; }),
           api.get('/products?include_out_of_stock=true') // Fetch products for name lookup
         ]);
         setOrders(Array.isArray(ordRes.data) ? ordRes.data : []);
@@ -1666,6 +1667,37 @@ const AdminDashboard = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* Status Filter Chips */}
+                  <div className="flex gap-2 overflow-x-auto px-6 md:px-10 pt-6 pb-2 no-scrollbar">
+                    {[
+                      { id: 'all', label: 'All Orders' },
+                      { id: 'processing', label: 'Processing' },
+                      { id: 'confirmed', label: 'Confirmed' },
+                      { id: 'shipped', label: 'Shipped' },
+                      { id: 'cancelled', label: 'Cancelled' },
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        onClick={() => setOrderStatusFilter(tab.id)}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap border ${
+                          orderStatusFilter === tab.id
+                            ? 'bg-neutral-900 text-white border-neutral-900 dark:bg-white dark:text-black dark:border-white shadow-sm'
+                            : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-400 dark:bg-neutral-900 dark:border-neutral-800 dark:text-neutral-400'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
+                          orderStatusFilter === tab.id
+                            ? 'bg-white/20 text-white dark:bg-black/20 dark:text-black'
+                            : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
+                        }`}>
+                          {tab.id === 'all' ? orders.length : orders.filter(o => o.status === tab.id).length}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
                   {/* Mobile date filter */}
                   <div className="md:hidden px-6 pb-4">
                     <div className="flex flex-col gap-2 bg-neutral-50 dark:bg-neutral-900/50 p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800">
@@ -1704,17 +1736,21 @@ const AdminDashboard = () => {
                   <div className="md:hidden space-y-4 px-6 pb-6">
                     {orders
                       .filter(o => {
+                        // Status Filter
+                        if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+
                         // Text Search Filter
                         if (orderSearch) {
                           const q = orderSearch.toLowerCase();
                           const matchId = o.order_number?.toString().toLowerCase().includes(q);
                           const matchName = o.user_name?.toLowerCase().includes(q);
                           const matchStatus = o.status?.toLowerCase().includes(q);
+                          const matchLr = o.lr_no?.toLowerCase().includes(q);
                           const matchItems = o.items?.some(item => {
                             const prod = products.find(p => p.id === item.product_id);
                             return prod?.name?.toLowerCase().includes(q) || prod?.design_group?.toLowerCase().includes(q);
                           });
-                          if (!matchId && !matchName && !matchStatus && !matchItems) return false;
+                          if (!matchId && !matchName && !matchStatus && !matchLr && !matchItems) return false;
                         }
 
                         // Date Range Filter
@@ -1739,8 +1775,8 @@ const AdminDashboard = () => {
                             </div>
                             <div className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shadow-sm ring-1 ring-inset ${o.status === 'processing' ? 'bg-amber-50 text-amber-600 ring-amber-100' :
                               o.status === 'confirmed' ? 'bg-blue-50 text-blue-600 ring-blue-100' :
-                                o.status === 'shipped' ? 'bg-indigo-50 text-indigo-600 ring-indigo-100' :
-                                  'bg-emerald-50 text-emerald-600 ring-emerald-100'
+                                o.status === 'shipped' ? 'bg-emerald-50 text-emerald-600 ring-emerald-100' :
+                                  'bg-rose-50 text-rose-600 ring-rose-100 dark:bg-rose-950/40 dark:text-rose-400'
                               }`}>
                               {o.status}
                             </div>
@@ -1833,17 +1869,21 @@ const AdminDashboard = () => {
                       <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
                         {orders
                           .filter(o => {
+                            // Status Filter
+                            if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+
                             // Text Search Filter
                             if (orderSearch) {
                               const q = orderSearch.toLowerCase();
                               const matchId = o.order_number?.toString().toLowerCase().includes(q);
                               const matchName = o.user_name?.toLowerCase().includes(q);
                               const matchStatus = o.status?.toLowerCase().includes(q);
+                              const matchLr = o.lr_no?.toLowerCase().includes(q);
                               const matchItems = o.items?.some(item => {
                                 const prod = products.find(p => p.id === item.product_id);
                                 return prod?.name?.toLowerCase().includes(q) || prod?.design_group?.toLowerCase().includes(q);
                               });
-                              if (!matchId && !matchName && !matchStatus && !matchItems) return false;
+                              if (!matchId && !matchName && !matchStatus && !matchLr && !matchItems) return false;
                             }
 
                             if (!dateFilter.start && !dateFilter.end) return true;
@@ -1994,8 +2034,8 @@ const AdminDashboard = () => {
                                       </button>
                                       <div className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.1em] shadow-sm ring-1 ring-inset ${o.status === 'processing' ? 'bg-amber-50 text-amber-600 ring-amber-100' :
                                         o.status === 'confirmed' ? 'bg-blue-50 text-blue-600 ring-blue-100' :
-                                          o.status === 'shipped' ? 'bg-indigo-50 text-indigo-600 ring-indigo-100' :
-                                            'bg-emerald-50 text-emerald-600 ring-emerald-100'
+                                          o.status === 'shipped' ? 'bg-emerald-50 text-emerald-600 ring-emerald-100' :
+                                            'bg-rose-50 text-rose-600 ring-rose-100 dark:bg-rose-950/40 dark:text-rose-400'
                                         }`}>
                                         {o.status}
                                       </div>

@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Package, ShoppingBag, IndianRupee, Download, TrendingUp, Search, ChevronRight, LayoutDashboard, Clock, History, Box, Truck, FileText, ExternalLink } from 'lucide-react';
+import {
+  Package, ShoppingBag, IndianRupee, Download, TrendingUp, Search,
+  ChevronRight, LayoutDashboard, Clock, History, Box, Truck, FileText,
+  ExternalLink, XCircle, CheckCircle, AlertCircle, X, Ban
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
@@ -11,6 +15,7 @@ import { Button } from '../components/ui/button';
 
 const DistributorDashboard = () => {
   const [activeTab, setActiveTab] = useState('overview');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [stats, setStats] = useState(null);
@@ -18,6 +23,7 @@ const DistributorDashboard = () => {
   const [cartCount, setCartCount] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [cancellingId, setCancellingId] = useState(null);
   const user = getUser();
   const navigate = useNavigate();
 
@@ -29,7 +35,7 @@ const DistributorDashboard = () => {
     setLoading(true);
     try {
       const [ordersRes, statsRes, cartRes, productsRes] = await Promise.all([
-        api.get('/orders'),
+        api.get('/orders', { params: { limit: 500 } }),
         api.get('/stats'),
         api.get('/cart'),
         api.get('/products')
@@ -45,11 +51,19 @@ const DistributorDashboard = () => {
     }
   };
 
+  const statusCounts = useMemo(() => {
+    const counts = { all: orders.length, processing: 0, confirmed: 0, shipped: 0, cancelled: 0 };
+    orders.forEach(o => {
+      if (counts[o.status] !== undefined) counts[o.status]++;
+    });
+    return counts;
+  }, [orders]);
+
   const getStatusColor = (status) => {
     const colors = {
       processing: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
       confirmed: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-      shipped: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400',
+      shipped: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
       cancelled: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
     };
     return colors[status] || 'bg-neutral-100 text-neutral-600';
@@ -74,6 +88,23 @@ const DistributorDashboard = () => {
     }
   };
 
+  const handleCancelOrder = async (orderId) => {
+    if (!window.confirm('Are you sure you want to cancel this order?')) return;
+    setCancellingId(orderId);
+    try {
+      await api.put(`/orders/${orderId}/cancel`);
+      toast.success('Order cancelled successfully');
+      if (selectedOrder?.id === orderId) {
+        setSelectedOrder(prev => prev ? { ...prev, status: 'cancelled' } : null);
+      }
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to cancel order');
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   const handleDownloadHistory = async () => {
     const tid = toast.loading('Generating Excel Report...');
     try {
@@ -91,13 +122,22 @@ const DistributorDashboard = () => {
     }
   };
 
-  const StatCard = ({ icon: Icon, label, value, color }) => (
-    <div className="p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-[32px] text-left border-2 bg-white border-neutral-100 dark:bg-neutral-900 dark:border-neutral-800">
-      <div className="w-9 h-9 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-neutral-50 dark:bg-neutral-800 flex items-center justify-center mb-3 sm:mb-6">
-        <Icon className={`w-4 h-4 sm:w-6 sm:h-6 ${color}`} />
+  const StatCard = ({ icon: Icon, label, value, color, onClick, subtitle }) => (
+    <div
+      onClick={onClick}
+      className={`p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-[32px] text-left border-2 bg-white border-neutral-100 dark:bg-neutral-900 dark:border-neutral-800 transition-all ${
+        onClick ? 'cursor-pointer hover:border-neutral-300 dark:hover:border-neutral-700 hover:shadow-md' : ''
+      }`}
+    >
+      <div className="flex items-center justify-between mb-3 sm:mb-6">
+        <div className="w-9 h-9 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-neutral-50 dark:bg-neutral-800 flex items-center justify-center">
+          <Icon className={`w-4 h-4 sm:w-6 sm:h-6 ${color}`} />
+        </div>
+        {onClick && <ChevronRight className="w-4 h-4 text-neutral-300 dark:text-neutral-600" />}
       </div>
       <p className="text-[9px] sm:text-xs font-black uppercase tracking-[0.2em] mb-1 text-neutral-400">{label}</p>
       <p className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight text-neutral-900 dark:text-white">{value}</p>
+      {subtitle && <p className="text-[10px] text-neutral-400 font-bold mt-1">{subtitle}</p>}
     </div>
   );
 
@@ -134,7 +174,7 @@ const DistributorDashboard = () => {
               onClick={onClose}
               className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-white dark:bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors border border-neutral-100 dark:border-neutral-700"
             >
-              <ChevronRight className="w-4 h-4 rotate-90 sm:rotate-180" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
@@ -155,6 +195,17 @@ const DistributorDashboard = () => {
                 </p>
               </div>
             </div>
+
+            {/* Cancelled Notice */}
+            {order.status === 'cancelled' && (
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/30 flex items-center gap-3">
+                <Ban className="w-5 h-5 text-rose-600 shrink-0" />
+                <div>
+                  <p className="text-xs font-black text-rose-900 dark:text-rose-300 uppercase tracking-wide">Order Cancelled</p>
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">This order was cancelled and inventory stock has been restored.</p>
+                </div>
+              </div>
+            )}
 
             {/* Items */}
             <div>
@@ -193,19 +244,24 @@ const DistributorDashboard = () => {
             </div>
 
             {/* Shipping Info */}
-            {(order.lr_no || order.warehouse_notes) && (
+            {(order.lr_no || order.warehouse_notes || order.status === 'shipped') && (
               <div>
                 <p className="text-[9px] sm:text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-3">Shipping & Fulfillment</p>
-                <div className="p-4 sm:p-6 rounded-2xl sm:rounded-[32px] bg-indigo-50/50 dark:bg-indigo-900/10 border border-indigo-100 dark:border-indigo-900/30 space-y-3">
-                  {order.lr_no && (
+                <div className="p-4 sm:p-6 rounded-2xl sm:rounded-[32px] bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/30 space-y-3">
+                  {order.lr_no ? (
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
                         <Truck className="w-4 h-4" />
                       </div>
                       <div>
-                        <p className="text-[9px] font-black text-indigo-500 uppercase tracking-widest">LR Number</p>
-                        <p className="text-sm font-black text-indigo-900 dark:text-white">{order.lr_no}</p>
+                        <p className="text-[9px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest">LR / Tracking Number</p>
+                        <p className="text-sm font-black text-emerald-950 dark:text-white">{order.lr_no}</p>
                       </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 text-neutral-500">
+                      <Truck className="w-4 h-4" />
+                      <span className="text-xs font-bold">Shipped from warehouse</span>
                     </div>
                   )}
                   {order.warehouse_notes && (
@@ -225,21 +281,33 @@ const DistributorDashboard = () => {
           </div>
 
           {/* Footer */}
-          <div className="px-5 py-4 sm:p-8 border-t border-neutral-100 dark:border-neutral-900 bg-neutral-50/50 dark:bg-neutral-900/50 flex items-center justify-between gap-3">
+          <div className="px-5 py-4 sm:p-8 border-t border-neutral-100 dark:border-neutral-900 bg-neutral-50/50 dark:bg-neutral-900/50 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-[9px] font-black text-neutral-400 uppercase tracking-widest mb-0.5">Total</p>
               <p className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white tracking-tighter">₹{Math.round(order.total_amount).toLocaleString()}</p>
             </div>
-            {order.lr_document_url && (
-              <a
-                href={order.lr_document_url}
-                target="_blank"
-                rel="noreferrer"
-                className="px-5 sm:px-8 h-11 sm:h-14 bg-indigo-600 text-white rounded-xl sm:rounded-2xl text-[9px] sm:text-[10px] font-black uppercase tracking-widest hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-lg shadow-indigo-600/20"
-              >
-                <FileText className="w-3.5 h-3.5" /> LR Doc <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
+            <div className="flex items-center gap-2">
+              {order.status === 'processing' && (
+                <Button
+                  onClick={() => handleCancelOrder(order.id)}
+                  disabled={cancellingId === order.id}
+                  variant="outline"
+                  className="h-11 sm:h-14 px-4 sm:px-6 rounded-xl sm:rounded-2xl border-2 border-rose-200 text-rose-600 hover:bg-rose-50 font-black uppercase text-[9px] sm:text-[10px] tracking-widest"
+                >
+                  <Ban className="w-3.5 h-3.5 mr-1.5" /> Cancel Order
+                </Button>
+              )}
+              {order.lr_document_url && (
+                <a
+                  href={order.lr_document_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-5 sm:px-8 h-11 sm:h-14 bg-emerald-600 text-white rounded-xl sm:rounded-2xl text-[9px] sm:text-[10px] font-black uppercase tracking-widest hover:bg-emerald-700 transition-all flex items-center gap-2 shadow-lg shadow-emerald-600/20"
+                >
+                  <FileText className="w-3.5 h-3.5" /> LR Doc <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           </div>
         </motion.div>
       </motion.div>
@@ -306,19 +374,19 @@ const DistributorDashboard = () => {
 
       {/* LR number (when shipped) */}
       {order.lr_no && (
-        <div className="mb-3 sm:mb-5 p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800/40 flex items-center justify-between gap-3">
+        <div className="mb-3 sm:mb-5 p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-800/40 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center shrink-0">
-              <Truck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center shrink-0">
+              <Truck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div className="min-w-0">
-              <p className="text-[8px] font-black text-indigo-500 uppercase tracking-widest">LR Number</p>
-              <p className="text-xs sm:text-sm font-black text-indigo-900 dark:text-white truncate">{order.lr_no}</p>
+              <p className="text-[8px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest">LR / Tracking Number</p>
+              <p className="text-xs sm:text-sm font-black text-emerald-950 dark:text-white truncate">{order.lr_no}</p>
             </div>
           </div>
           {order.lr_document_url && (
             <a href={order.lr_document_url} target="_blank" rel="noreferrer"
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-[9px] font-black uppercase tracking-widest hover:bg-indigo-700 transition-colors shrink-0"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-[9px] font-black uppercase tracking-widest hover:bg-emerald-700 transition-colors shrink-0"
             >
               <FileText className="w-3 h-3" /> Doc
             </a>
@@ -333,6 +401,16 @@ const DistributorDashboard = () => {
           <p className="text-xl sm:text-3xl font-black text-neutral-900 dark:text-white tracking-tighter">₹{Math.round(order.total_amount).toLocaleString()}</p>
         </div>
         <div className="flex items-center gap-2">
+          {order.status === 'processing' && (
+            <Button
+              onClick={() => handleCancelOrder(order.id)}
+              disabled={cancellingId === order.id}
+              variant="outline"
+              className="h-10 sm:h-12 px-3 sm:px-4 rounded-xl border-2 font-black uppercase text-[9px] sm:text-[10px] tracking-widest text-rose-600 border-rose-100 dark:border-rose-900/30 hover:bg-rose-50 dark:hover:bg-rose-900/10"
+            >
+              Cancel
+            </Button>
+          )}
           <Button
             onClick={() => handleReorder(order)}
             variant="outline"
@@ -360,6 +438,15 @@ const DistributorDashboard = () => {
     );
   }
 
+  const filteredOrders = orders.filter(o => {
+    const matchesStatus = statusFilter === 'all' || o.status === statusFilter;
+    const matchesSearch = !searchQuery.trim() ||
+      o.order_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (o.lr_no && o.lr_no.toLowerCase().includes(searchQuery.toLowerCase())) ||
+      o.items?.some(i => (i.product_name || '').toLowerCase().includes(searchQuery.toLowerCase()));
+    return matchesStatus && matchesSearch;
+  });
+
   return (
     <div className="min-h-screen bg-[#fafafa] dark:bg-black transition-colors duration-500">
       <Navbar cartCount={cartCount} />
@@ -381,7 +468,7 @@ const DistributorDashboard = () => {
               {user?.name?.split(' ')[0]}<br />
               <span className="text-neutral-300 dark:text-neutral-800">Dashboard</span>
             </h1>
-            <p className="text-xs sm:text-sm text-neutral-500 font-medium max-w-md">Manage shipments, track orders, and reorder stock.</p>
+            <p className="text-xs sm:text-sm text-neutral-500 font-medium max-w-md">Manage orders, track dispatches & shipments, and reorder stock.</p>
           </motion.div>
 
           <motion.div
@@ -412,7 +499,7 @@ const DistributorDashboard = () => {
         <div className="flex gap-2 mb-5 sm:mb-10 overflow-x-auto pb-1 no-scrollbar">
           {[
             { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-            { id: 'orders', label: 'Shipments', icon: History },
+            { id: 'orders', label: 'Orders & Shipments', icon: History },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -436,47 +523,59 @@ const DistributorDashboard = () => {
               exit={{ opacity: 0, y: -20 }}
               className="space-y-12"
             >
-              {/* Stats Grid */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6 lg:gap-10">
+              {/* Stats Grid - All Clickable */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-6">
                 <StatCard
                   icon={Package}
-                  label="Total Shipments"
-                  value={stats?.total_orders || 0}
+                  label="Total Orders"
+                  value={stats?.total_orders || orders.length}
                   color="text-blue-500"
-                  active={false}
+                  onClick={() => { setActiveTab('orders'); setStatusFilter('all'); }}
+                  subtitle="Click to view all"
                 />
                 <StatCard
                   icon={Clock}
-                  label="Pending Orders"
-                  value={stats?.processing_orders || 0}
+                  label="Pending"
+                  value={stats?.processing_orders || statusCounts.processing}
                   color="text-amber-500"
-                  active={false}
+                  onClick={() => { setActiveTab('orders'); setStatusFilter('processing'); }}
+                  subtitle="Processing orders"
                 />
                 <StatCard
-                  icon={IndianRupee}
-                  label="Total Procurement"
-                  value={`₹${Math.round(stats?.total_spent || 0).toLocaleString()}`}
+                  icon={CheckCircle}
+                  label="Confirmed"
+                  value={stats?.confirmed_orders ?? statusCounts.confirmed}
+                  color="text-blue-600"
+                  onClick={() => { setActiveTab('orders'); setStatusFilter('confirmed'); }}
+                  subtitle="In production / queue"
+                />
+                <StatCard
+                  icon={Truck}
+                  label="Shipped"
+                  value={stats?.shipped_orders ?? statusCounts.shipped}
                   color="text-emerald-500"
-                  active={false}
+                  onClick={() => { setActiveTab('orders'); setStatusFilter('shipped'); }}
+                  subtitle="Dispatched with LR"
                 />
                 <StatCard
-                  icon={TrendingUp}
-                  label="Units Ordered"
-                  value={stats?.total_items || 0}
-                  color="text-indigo-500"
-                  active={false}
+                  icon={XCircle}
+                  label="Cancelled"
+                  value={stats?.cancelled_orders ?? statusCounts.cancelled}
+                  color="text-rose-500"
+                  onClick={() => { setActiveTab('orders'); setStatusFilter('cancelled'); }}
+                  subtitle="Cancelled orders"
                 />
               </div>
 
               {/* Recent Orders Section */}
               <div>
                 <div className="flex items-center justify-between mb-4 sm:mb-8">
-                  <h2 className="text-lg sm:text-2xl font-black uppercase tracking-tighter text-neutral-900 dark:text-white">Recent Shipments</h2>
+                  <h2 className="text-lg sm:text-2xl font-black uppercase tracking-tighter text-neutral-900 dark:text-white">Recent Orders</h2>
                   <button
                     onClick={() => setActiveTab('orders')}
                     className="text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-red-600 hover:tracking-[0.2em] transition-all"
                   >
-                    View All
+                    View All Orders →
                   </button>
                 </div>
                 {orders.length === 0 ? (
@@ -506,47 +605,82 @@ const DistributorDashboard = () => {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -20 }}
             >
+              {/* Status Filter Chips */}
+              <div className="flex gap-2 overflow-x-auto pb-2 mb-6 no-scrollbar">
+                {[
+                  { id: 'all', label: 'All Orders' },
+                  { id: 'processing', label: 'Processing' },
+                  { id: 'confirmed', label: 'Confirmed' },
+                  { id: 'shipped', label: 'Shipped' },
+                  { id: 'cancelled', label: 'Cancelled' },
+                ].map(tab => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`flex items-center gap-2 px-4 sm:px-6 py-2 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap border ${
+                      statusFilter === tab.id
+                        ? 'bg-neutral-900 text-white border-neutral-900 dark:bg-white dark:text-black dark:border-white shadow-sm'
+                        : 'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-400 dark:bg-neutral-900 dark:border-neutral-800 dark:text-neutral-400'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
+                      statusFilter === tab.id
+                        ? 'bg-white/20 text-white dark:bg-black/20 dark:text-black'
+                        : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
+                    }`}>
+                      {statusCounts[tab.id] || 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Title and Search Header */}
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 sm:mb-8">
-                <h2 className="text-lg sm:text-2xl font-black uppercase tracking-tighter text-neutral-900 dark:text-white">All Shipments</h2>
+                <div>
+                  <h2 className="text-lg sm:text-2xl font-black uppercase tracking-tighter text-neutral-900 dark:text-white">
+                    {statusFilter === 'all' ? 'All Orders' : `${statusFilter} Orders`}
+                  </h2>
+                  <p className="text-[11px] font-bold text-neutral-400 uppercase tracking-widest">
+                    Showing {filteredOrders.length} of {orders.length} orders
+                  </p>
+                </div>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" />
                   <input
                     type="text"
-                    placeholder="Search order..."
+                    placeholder="Search order #, LR #, item..."
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    className="h-10 sm:h-12 w-full sm:w-56 pl-9 sm:pl-12 pr-4 rounded-xl bg-white border border-neutral-200 dark:border-neutral-700 dark:bg-neutral-900 text-[10px] font-bold uppercase tracking-widest focus:outline-none focus:border-neutral-500"
+                    className="h-10 sm:h-12 w-full sm:w-64 pl-9 sm:pl-12 pr-4 rounded-xl bg-white border border-neutral-200 dark:border-neutral-700 dark:bg-neutral-900 text-[10px] font-bold uppercase tracking-widest focus:outline-none focus:border-neutral-500"
                   />
                 </div>
               </div>
-              {(() => {
-                const filtered = orders.filter(o =>
-                  o.order_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                  o.items?.some(i => (i.product_name || '').toLowerCase().includes(searchQuery.toLowerCase()))
-                );
-                if (filtered.length === 0) {
-                  return (
-                    <div className="text-center py-16">
-                      <Search className="w-10 h-10 text-neutral-200 dark:text-neutral-800 mx-auto mb-4" />
-                      <p className="text-sm font-black uppercase tracking-widest text-neutral-400">
-                        {searchQuery ? 'No orders match your search' : 'No orders yet'}
-                      </p>
-                      {!searchQuery && (
-                        <Button onClick={() => navigate('/')} className="mt-6 bg-black text-white dark:bg-white dark:text-black font-black uppercase text-xs tracking-widest rounded-2xl px-8 h-12">
-                          Browse Catalogue
-                        </Button>
-                      )}
-                    </div>
-                  );
-                }
-                return (
-                  <div className="grid grid-cols-1 gap-3 sm:gap-6">
-                    {filtered.map(order => (
-                      <OrderItem key={order.id} order={order} />
-                    ))}
-                  </div>
-                );
-              })()}
+
+              {filteredOrders.length === 0 ? (
+                <div className="text-center py-16 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-100 dark:border-neutral-800">
+                  <Search className="w-10 h-10 text-neutral-200 dark:text-neutral-800 mx-auto mb-4" />
+                  <p className="text-sm font-black uppercase tracking-widest text-neutral-400">
+                    {searchQuery ? 'No orders match your search' : `No ${statusFilter === 'all' ? '' : statusFilter} orders found`}
+                  </p>
+                  {statusFilter !== 'all' && (
+                    <Button onClick={() => setStatusFilter('all')} variant="outline" className="mt-4 text-xs font-black uppercase">
+                      View All Orders
+                    </Button>
+                  )}
+                  {statusFilter === 'all' && !searchQuery && (
+                    <Button onClick={() => navigate('/')} className="mt-6 bg-black text-white dark:bg-white dark:text-black font-black uppercase text-xs tracking-widest rounded-2xl px-8 h-12">
+                      Browse Catalogue
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:gap-6">
+                  {filteredOrders.map(order => (
+                    <OrderItem key={order.id} order={order} />
+                  ))}
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>

@@ -159,10 +159,11 @@ class ProductCreate(BaseModel):
 
 
 class CartItem(BaseModel):
-    product_id: str
-    quantity: int = Field(ge=1, le=10000)
-    color: str = Field(min_length=1, max_length=100)
-    price: float = Field(ge=0)
+    model_config = ConfigDict(extra="ignore")
+    product_id: Optional[str] = None
+    quantity: int = Field(default=1, ge=0)
+    color: Optional[str] = Field(default="Standard")
+    price: float = Field(default=0.0, ge=0)
     product_name: Optional[str] = Field(default=None, max_length=200)
     product_image: Optional[str] = None
 
@@ -178,20 +179,20 @@ class Cart(BaseModel):
 class Order(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    order_number: str
-    user_id: str
-    user_email: str
-    user_name: str
-    items: List[CartItem]
-    total_amount: float
+    order_number: Optional[str] = None
+    user_id: Optional[str] = None
+    user_email: Optional[str] = None
+    user_name: Optional[str] = None
+    items: List[CartItem] = Field(default_factory=list)
+    total_amount: float = Field(default=0.0)
     status: str = "processing"  # processing, confirmed, shipped, cancelled
-    is_punched: bool = False
-    shipping_address: dict
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    is_punched: Optional[bool] = False
+    shipping_address: Optional[dict] = Field(default_factory=dict)
+    created_at: Optional[Any] = None
     lr_no: Optional[str] = None
     lr_document_url: Optional[str] = None
     warehouse_notes: Optional[str] = None
-    shipped_at: Optional[datetime] = None
+    shipped_at: Optional[Any] = None
 
 
 class OrderCreate(BaseModel):

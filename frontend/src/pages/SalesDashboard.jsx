@@ -82,8 +82,8 @@ export default function SalesDashboard() {
   const fetchOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const params = { limit: 200 };
-      if (activeStatus !== 'all' && activeStatus !== 'analytics') params.status = activeStatus;
+      const params = { limit: 500 };
+      if (activeStatus !== 'all' && activeStatus !== 'analytics' && activeStatus !== 'inventory') params.status = activeStatus;
       if (search.trim()) params.search = search.trim();
       const res = await api.get('/orders', { params });
       setOrders(res.data);
@@ -195,6 +195,7 @@ export default function SalesDashboard() {
     { key: 'processing', label: 'Needs Action', color: 'text-amber-400'  },
     { key: 'confirmed',  label: 'Confirmed',    color: 'text-blue-400'   },
     { key: 'shipped',    label: 'Shipped',      color: 'text-violet-400' },
+    { key: 'cancelled',  label: 'Cancelled',    color: 'text-red-400'    },
   ];
 
   // Inventory data fetch
