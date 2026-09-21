@@ -562,8 +562,10 @@ async def get_orders(
     current_user: User = Depends(get_current_user),
     status: Optional[str] = None,
     search: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
     page: int = 1,
-    limit: int = 50
+    limit: int = 500
 ):
     query = {}
     if current_user.role == "distributor":
@@ -576,7 +578,7 @@ async def get_orders(
         dist_ids = [d["id"] for d in my_distributors]
         query['user_id'] = {"$in": dist_ids}
 
-    if status:
+    if status and status != "all":
         query['status'] = status
 
     if search:
@@ -586,14 +588,67 @@ async def get_orders(
         query["$or"] = [
             {"order_number": {"$regex": safe_search, "$options": "i"}},
             {"user_name": {"$regex": safe_search, "$options": "i"}},
-            {"user_email": {"$regex": safe_search, "$options": "i"}}
+            {"user_email": {"$regex": safe_search, "$options": "i"}},
+            {"lr_no": {"$regex": safe_search, "$options": "i"}},
+            {"items.product_name": {"$regex": safe_search, "$options": "i"}}
         ]
+
+    if from_date or to_date:
+        date_q = {}
+        if from_date:
+            try:
+                date_q["$gte"] = datetime.fromisoformat(from_date.replace("Z", "+00:00"))
+            except Exception:
+                try:
+                    date_q["$gte"] = f"{from_date}T00:00:00"
+                except Exception:
+                    pass
+        if to_date:
+            try:
+                date_q["$lte"] = datetime.fromisoformat(f"{to_date}T23:59:59.999999+00:00")
+            except Exception:
+                try:
+                    date_q["$lte"] = f"{to_date}T23:59:59"
+                except Exception:
+                    pass
+        if date_q:
+            query["created_at"] = date_q
 
     skip = (page - 1) * limit
     orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
     for order in orders:
-        if isinstance(order['created_at'], str):
-            order['created_at'] = datetime.fromisoformat(order['created_at'])
+        if 'created_at' in order and order['created_at']:
+            if isinstance(order['created_at'], str):
+                try:
+                    order['created_at'] = datetime.fromisoformat(order['created_at'].replace('Z', '+00:00'))
+                except Exception:
+                    try:
+                        clean_ts = re.sub(r'[^\d\-T:\.Z\+]', '', str(order['created_at'])).replace('Z', '+00:00')
+                        order['created_at'] = datetime.fromisoformat(clean_ts)
+                    except Exception:
+                        order['created_at'] = None
+        if 'shipped_at' in order and order['shipped_at']:
+            if isinstance(order['shipped_at'], str):
+                try:
+                    order['shipped_at'] = datetime.fromisoformat(order['shipped_at'].replace('Z', '+00:00'))
+                except Exception:
+                    order['shipped_at'] = None
+
+        if not order.get('shipping_address') or not isinstance(order.get('shipping_address'), dict):
+            order['shipping_address'] = {}
+
+        sanitized_items = []
+        for item in order.get('items', []) or []:
+            if isinstance(item, dict):
+                if not item.get('color'):
+                    item['color'] = 'Standard'
+                if item.get('quantity') is None:
+                    item['quantity'] = 1
+                if item.get('price') is None:
+                    item['price'] = 0.0
+                sanitized_items.append(item)
+        order['items'] = sanitized_items
+
     return orders
 
 
@@ -603,12 +658,39 @@ async def get_order(order_id: str, current_user: User = Depends(get_current_user
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    if current_user.role == "distributor" and order['user_id'] != current_user.id:
+    if current_user.role == "distributor" and order.get('user_id') != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if isinstance(order['created_at'], str):
-        order['created_at'] = datetime.fromisoformat(order['created_at'])
+    if 'created_at' in order and order['created_at']:
+        if isinstance(order['created_at'], str):
+            try:
+                order['created_at'] = datetime.fromisoformat(order['created_at'].replace('Z', '+00:00'))
+            except Exception:
+                order['created_at'] = None
+    if 'shipped_at' in order and order['shipped_at']:
+        if isinstance(order['shipped_at'], str):
+            try:
+                order['shipped_at'] = datetime.fromisoformat(order['shipped_at'].replace('Z', '+00:00'))
+            except Exception:
+                order['shipped_at'] = None
+
+    if not order.get('shipping_address') or not isinstance(order.get('shipping_address'), dict):
+        order['shipping_address'] = {}
+
+    sanitized_items = []
+    for item in order.get('items', []) or []:
+        if isinstance(item, dict):
+            if not item.get('color'):
+                item['color'] = 'Standard'
+            if item.get('quantity') is None:
+                item['quantity'] = 1
+            if item.get('price') is None:
+                item['price'] = 0.0
+            sanitized_items.append(item)
+    order['items'] = sanitized_items
+
     return Order(**order)
+
 
 
 @router.put("/orders/{order_id}/status")
@@ -937,17 +1019,18 @@ async def cancel_order(order_id: str, current_user: User = Depends(get_current_u
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    if current_user.role not in ["admin", "super_admin", "sales"] and order['user_id'] != current_user.id:
+    if current_user.role not in ["admin", "super_admin", "sales", "distributor"] and order.get('user_id') != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     if order.get('status') == 'shipped':
         raise HTTPException(status_code=400, detail="Shipped orders cannot be cancelled")
 
-    if current_user.role == "sales" and order.get('status') != 'processing':
-        raise HTTPException(status_code=400, detail="Sales can only cancel processing orders")
+    if current_user.role in ["sales", "distributor"] and order.get('status') != 'processing':
+        raise HTTPException(status_code=400, detail="Only processing orders can be cancelled")
 
     if order.get('status') == 'cancelled':
         return {"message": "Order already cancelled"}
+
 
     # Restore stock
     for item in order.get('items', []):

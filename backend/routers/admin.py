@@ -23,11 +23,14 @@ router = APIRouter()
 
 @router.get("/stats")
 async def get_stats(current_user: User = Depends(get_current_user)):
-    if current_user.role in ["admin", "super_admin"]:
+    if current_user.role in ["admin", "super_admin", "warehouse"]:
         total_orders = await db.orders.count_documents({})
         total_products = await db.products.count_documents({})
         total_distributors = await db.users.count_documents({"role": "distributor"})
         processing_orders = await db.orders.count_documents({"status": "processing"})
+        confirmed_orders = await db.orders.count_documents({"status": "confirmed"})
+        shipped_orders = await db.orders.count_documents({"status": "shipped"})
+        cancelled_orders = await db.orders.count_documents({"status": "cancelled"})
 
         # Calculate total revenue (Confirmed, Shipped) using Aggregation
         pipeline = [
@@ -42,11 +45,17 @@ async def get_stats(current_user: User = Depends(get_current_user)):
             "total_products": total_products,
             "total_distributors": total_distributors,
             "processing_orders": processing_orders,
+            "confirmed_orders": confirmed_orders,
+            "shipped_orders": shipped_orders,
+            "cancelled_orders": cancelled_orders,
             "total_revenue": total_revenue
         }
     else:
         total_orders = await db.orders.count_documents({"user_id": current_user.id})
         processing_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "processing"})
+        confirmed_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "confirmed"})
+        shipped_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "shipped"})
+        cancelled_orders = await db.orders.count_documents({"user_id": current_user.id, "status": "cancelled"})
 
         orders = await db.orders.find({"user_id": current_user.id, "status": {"$ne": "cancelled"}}, {"_id": 0, "total_amount": 1}).to_list(10000)
         total_spent = sum(order.get('total_amount', 0) for order in orders)
@@ -54,6 +63,9 @@ async def get_stats(current_user: User = Depends(get_current_user)):
         return {
             "total_orders": total_orders,
             "processing_orders": processing_orders,
+            "confirmed_orders": confirmed_orders,
+            "shipped_orders": shipped_orders,
+            "cancelled_orders": cancelled_orders,
             "total_spent": total_spent
         }
 
@@ -64,7 +76,10 @@ async def get_users_by_role(role: str = "distributor", current_user: User = Depe
     processed = []
     for u in users:
         if isinstance(u.get('created_at'), str):
-            u['created_at'] = datetime.fromisoformat(u['created_at'])
+            try:
+                u['created_at'] = datetime.fromisoformat(u['created_at'].replace('Z', '+00:00'))
+            except Exception:
+                u['created_at'] = None
 
         if 'encrypted_password' in u:
             try:
@@ -74,6 +89,7 @@ async def get_users_by_role(role: str = "distributor", current_user: User = Depe
 
         processed.append(User(**u))
     return processed
+
 
 
 @router.get("/distributors", response_model=List[User])
