@@ -193,6 +193,33 @@ class Order(BaseModel):
     lr_document_url: Optional[str] = None
     warehouse_notes: Optional[str] = None
     shipped_at: Optional[Any] = None
+    invoice_no: Optional[str] = None
+    invoice_date: Optional[str] = None
+    invoice_url: Optional[str] = None
+    eway_bill_no: Optional[str] = None
+    challan_no: Optional[str] = None
+    invoice_synced_at: Optional[Any] = None
+    item_edit_remarks: Optional[List[dict]] = None
+
+
+class InvoiceSyncItem(BaseModel):
+    product_id: Optional[str] = None
+    product_name: Optional[str] = None
+    color: Optional[str] = "Standard"
+    quantity: int = Field(default=0, ge=0)
+    price: float = Field(default=0.0, ge=0)
+
+
+class InvoiceSyncRequest(BaseModel):
+    file_url: Optional[str] = None
+    file_name: Optional[str] = None
+    invoice_no: Optional[str] = None
+    invoice_date: Optional[str] = None
+    lr_no: Optional[str] = None
+    eway_bill_no: Optional[str] = None
+    challan_no: Optional[str] = None
+    items: List[InvoiceSyncItem] = []
+    remark: Optional[str] = None
 
 
 class OrderCreate(BaseModel):

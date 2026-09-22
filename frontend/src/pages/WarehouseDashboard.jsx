@@ -4,7 +4,9 @@ import {
   Package, Search, ChevronRight, X, RefreshCw, Truck, Printer,
   CheckSquare, Square, SlidersHorizontal, FileText, ImageIcon,
   Upload, Pencil, MessageSquare, ClipboardList, Calendar, ChevronDown,
-  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Share2
+  LayoutDashboard, Boxes, LogOut, Sun, Moon, Menu, Share2,
+  FileSpreadsheet, Check, AlertCircle, ArrowRight, UploadCloud, Download,
+  ExternalLink, FileCheck, CheckCircle2, ArrowUpDown
 } from 'lucide-react';
 import api, { getImgUrl } from '@/utils/api';
 import { logout, getUser } from '@/utils/auth';
@@ -150,6 +152,17 @@ const WarehouseDashboard = () => {
   const [sharingImage, setSharingImage]   = useState(null);
   const [sidebarOpen, setSidebarOpen]     = useState(false);
   const [allCounts, setAllCounts]         = useState({});
+  const [invoiceDialog, setInvoiceDialog] = useState({
+    open: false,
+    order: null,
+    file: null,
+    uploading: false,
+    parsedData: null,
+    metadata: null,
+    itemsToSync: [],
+    syncing: false,
+    remark: ''
+  });
 
   const user = getUser();
   const navigate = useNavigate();
@@ -327,10 +340,22 @@ const WarehouseDashboard = () => {
   };
 
   const openEditItem = (order, item) => { 
+    const colorsMap = {};
+    if (item.colorList && item.colorList.length > 0) {
+      item.colorList.forEach(c => {
+        colorsMap[c.color] = c.quantity;
+      });
+    } else if (item.color) {
+      colorsMap[item.color] = item.quantity;
+    } else {
+      colorsMap['Standard'] = item.quantity;
+    }
+
     setEditItemForm({ 
       quantity: item.quantity, 
       remark: '',
-      color: item.colorList?.length === 1 ? item.colorList[0].color : 'all'
+      colorBreakdown: colorsMap,
+      isMultiColor: item.colorList && item.colorList.length > 1
     }); 
     setEditItemDialog({ open: true, order, item }); 
   };
@@ -340,12 +365,17 @@ const WarehouseDashboard = () => {
     const { order, item } = editItemDialog;
     setSavingItem(true);
     try {
-      await api.put(`/orders/${order.id}/items/quantity`, { 
+      const payload = { 
         product_id: item.product_id, 
-        color: editItemForm.color === 'all' ? undefined : (editItemForm.color || item.color || undefined), 
-        quantity: Number(editItemForm.quantity), 
-        remark: editItemForm.remark.trim() || undefined 
-      });
+        quantity: Number(editItemForm.quantity),
+        remark: editItemForm.remark?.trim() || undefined 
+      };
+      if (editItemForm.isMultiColor && editItemForm.colorBreakdown) {
+        payload.color_breakdown = editItemForm.colorBreakdown;
+      } else if (item.color) {
+        payload.color = item.color;
+      }
+      await api.put(`/orders/${order.id}/items/quantity`, payload);
       toast.success('Quantity updated successfully');
       setEditItemDialog({ open: false, order: null, item: null });
       const refreshed = await api.get(`/orders/${order.id}`);
@@ -358,6 +388,88 @@ const WarehouseDashboard = () => {
       setSavingItem(false); 
     }
   };
+
+  const openInvoiceDialog = (order) => {
+    setInvoiceDialog({
+      open: true,
+      order: order,
+      file: null,
+      uploading: false,
+      parsedData: null,
+      metadata: null,
+      itemsToSync: [],
+      syncing: false,
+      remark: ''
+    });
+  };
+
+  const handleInvoiceFileUpload = async (file) => {
+    if (!file || !invoiceDialog.order) return;
+    setInvoiceDialog(p => ({ ...p, uploading: true, file }));
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api.post(`/orders/${invoiceDialog.order.id}/invoice/upload`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      const data = res.data;
+      const comparisonItems = (data.comparison || []).map(c => ({
+        ...c,
+        apply_qty: c.invoice_qty,
+        selected: true
+      }));
+      setInvoiceDialog(p => ({
+        ...p,
+        uploading: false,
+        parsedData: data,
+        metadata: data.metadata || {},
+        itemsToSync: comparisonItems,
+        remark: data.metadata?.invoice_no ? `Invoice #${data.metadata.invoice_no} sync` : 'Invoice quantity sync'
+      }));
+      toast.success(`Successfully parsed ${data.summary?.total_items_in_invoice || comparisonItems.length} items from invoice!`);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to parse invoice file');
+      setInvoiceDialog(p => ({ ...p, uploading: false }));
+    }
+  };
+
+  const handleApplyInvoiceSync = async () => {
+    if (!invoiceDialog.order || !invoiceDialog.parsedData) return;
+    setInvoiceDialog(p => ({ ...p, syncing: true }));
+    try {
+      const payload = {
+        file_url: invoiceDialog.parsedData.file_url,
+        file_name: invoiceDialog.parsedData.file_name,
+        invoice_no: invoiceDialog.metadata?.invoice_no || undefined,
+        invoice_date: invoiceDialog.metadata?.invoice_date || undefined,
+        lr_no: invoiceDialog.metadata?.lr_no || undefined,
+        eway_bill_no: invoiceDialog.metadata?.eway_bill_no || undefined,
+        challan_no: invoiceDialog.metadata?.challan_no || undefined,
+        items: invoiceDialog.itemsToSync.filter(i => i.selected).map(i => ({
+          product_id: i.product_id,
+          product_name: i.product_name,
+          color: i.color || 'Standard',
+          quantity: Number(i.apply_qty !== undefined ? i.apply_qty : i.invoice_qty),
+          price: Number(i.price || i.invoice_rate || 0)
+        })),
+        remark: invoiceDialog.remark || undefined
+      };
+
+      const res = await api.post(`/orders/${invoiceDialog.order.id}/invoice/apply-sync`, payload);
+      toast.success(res.data.message || 'Order synced with invoice successfully!');
+      if (res.data.order) {
+        setSelectedOrder(res.data.order);
+      }
+      setInvoiceDialog({ open: false, order: null, file: null, uploading: false, parsedData: null, metadata: null, itemsToSync: [], syncing: false, remark: '' });
+      fetchOrders();
+      fetchCounts();
+      fetchStock();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to apply invoice sync');
+      setInvoiceDialog(p => ({ ...p, syncing: false }));
+    }
+  };
+
 
 
   const filteredStock = stockData.filter(p =>
@@ -620,6 +732,11 @@ const WarehouseDashboard = () => {
                           {order.lr_no && (
                             <span className="text-[10px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded-full">LR: {order.lr_no}</span>
                           )}
+                          {order.invoice_no && (
+                            <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <FileText className="w-2.5 h-2.5" /> INV: {order.invoice_no}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-neutral-500 font-medium mb-0.5">
                           {order.user_name} · {new Date(order.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
@@ -780,9 +897,15 @@ const WarehouseDashboard = () => {
                 <h2 className="text-xl font-black text-neutral-900">#{selectedOrder.order_number}</h2>
               </div>
               <div className="flex items-center gap-2">
+                <button onClick={() => openInvoiceDialog(selectedOrder)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-neutral-900 text-white text-xs font-black uppercase tracking-widest hover:bg-neutral-700 transition-colors shadow-sm"
+                  title="Upload ERP Invoice to auto-match quantities">
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-blue-400" />
+                  {selectedOrder.invoice_no ? 'Re-match' : 'Invoice'}
+                </button>
                 <button onClick={() => printPackingSlip(selectedOrder)}
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-200 text-xs font-bold text-neutral-500 hover:text-neutral-900 transition-colors">
-                  <Printer className="w-3.5 h-3.5" /> Print Slip
+                  <Printer className="w-3.5 h-3.5" /> Slip
                 </button>
                 <button onClick={() => { setSelectedOrder(null); setEditingNotes(false); }} className="p-2 hover:bg-neutral-100 rounded-xl transition-colors">
                   <X className="w-5 h-5 text-neutral-500" />
@@ -795,6 +918,83 @@ const WarehouseDashboard = () => {
                 <StatusBadge status={selectedOrder.status} />
                 <span className="text-xs text-neutral-400">{new Date(selectedOrder.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
               </div>
+
+              {/* Attached Invoice Details */}
+              {selectedOrder.invoice_no || selectedOrder.invoice_url ? (
+                <div className="bg-gradient-to-br from-indigo-50/80 to-blue-50/80 rounded-2xl p-4 border border-indigo-100 shadow-sm">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-[11px] shadow-sm">
+                        INV
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-black text-indigo-600 uppercase tracking-widest">Tax Invoice Attached</p>
+                        <p className="text-sm font-black text-neutral-900">#{selectedOrder.invoice_no || 'ERP Invoice'}</p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => openInvoiceDialog(selectedOrder)}
+                      className="px-2.5 py-1 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg text-xs font-bold text-indigo-700 transition-colors"
+                    >
+                      Re-sync
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs mt-3 pt-2.5 border-t border-indigo-100">
+                    {selectedOrder.invoice_date && (
+                      <div>
+                        <span className="text-[10px] font-black text-neutral-400 uppercase">Date: </span>
+                        <span className="font-bold text-neutral-800">{selectedOrder.invoice_date}</span>
+                      </div>
+                    )}
+                    {selectedOrder.eway_bill_no && (
+                      <div>
+                        <span className="text-[10px] font-black text-neutral-400 uppercase">E-Way: </span>
+                        <span className="font-bold text-neutral-800">{selectedOrder.eway_bill_no}</span>
+                      </div>
+                    )}
+                    {selectedOrder.challan_no && (
+                      <div>
+                        <span className="text-[10px] font-black text-neutral-400 uppercase">Challan: </span>
+                        <span className="font-bold text-neutral-800">{selectedOrder.challan_no}</span>
+                      </div>
+                    )}
+                    {selectedOrder.lr_no && (
+                      <div>
+                        <span className="text-[10px] font-black text-neutral-400 uppercase">LR No: </span>
+                        <span className="font-bold text-neutral-800">{selectedOrder.lr_no}</span>
+                      </div>
+                    )}
+                  </div>
+                  {selectedOrder.invoice_url && (
+                    <a
+                      href={getImgUrl(selectedOrder.invoice_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 mt-3 px-3 py-1.5 bg-white rounded-xl text-xs font-bold text-indigo-700 shadow-sm border border-indigo-100 hover:bg-indigo-50 transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-600" /> View / Download Invoice PDF
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-neutral-50 rounded-2xl p-4 border border-dashed border-neutral-300 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-white border border-neutral-200 flex items-center justify-center text-neutral-500 shadow-xs">
+                      <FileSpreadsheet className="w-4 h-4 text-neutral-700" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-neutral-900">Auto-Match with ERP Invoice</p>
+                      <p className="text-[10px] text-neutral-500 font-medium">Upload PDF / Excel to match items & quantities</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => openInvoiceDialog(selectedOrder)}
+                    className="px-3 py-1.5 bg-neutral-900 text-white rounded-xl text-xs font-black uppercase tracking-wider hover:bg-neutral-700 transition-colors shrink-0"
+                  >
+                    Upload
+                  </button>
+                </div>
+              )}
 
               {selectedOrder.lr_no && (
                 <div className="bg-green-50 rounded-2xl p-4 border border-green-100">
@@ -1037,35 +1237,108 @@ const WarehouseDashboard = () => {
         <>
           <div className="fixed inset-0 bg-black/50 z-50 backdrop-blur-sm" onClick={() => !savingItem && setEditItemDialog({ open: false, order: null, item: null })} />
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl p-8 w-full max-w-sm shadow-2xl" onClick={e => e.stopPropagation()}>
-              <div className="flex items-center justify-between mb-6">
+            <div className="bg-white rounded-3xl p-6 sm:p-8 w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between mb-5">
                 <div>
-                  <h3 className="text-lg font-black text-neutral-900">Edit Quantity</h3>
-                  <p className="text-xs text-neutral-600 font-bold mt-0.5">{editItemDialog.item?.product_name || 'Product'}</p>
-                  {editItemDialog.item?.colorList?.length > 1 ? (
-                    <p className="text-[11px] text-neutral-400 mt-0.5">Assortment across {editItemDialog.item.colorList.length} colours</p>
-                  ) : (
-                    <p className="text-[11px] text-neutral-400 mt-0.5">Colour: {editItemDialog.item?.color || 'Standard'}</p>
-                  )}
+                  <h3 className="text-xl font-black text-neutral-900">Edit Quantity</h3>
+                  <p className="text-sm font-bold text-neutral-700 mt-1">
+                    {editItemDialog.item?.product_name || stockData.find(p => p.id === editItemDialog.item?.product_id)?.name || 'Product'}
+                  </p>
                 </div>
                 <button onClick={() => setEditItemDialog({ open: false, order: null, item: null })} className="p-2 rounded-xl hover:bg-neutral-100 transition-colors">
                   <X className="w-5 h-5 text-neutral-400" />
                 </button>
               </div>
               <form onSubmit={saveItemQty} className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">Total Units / Quantity</label>
-                  <input type="number" min="0" value={editItemForm.quantity} onChange={e => setEditItemForm(p => ({ ...p, quantity: e.target.value }))} required
-                    className="w-full h-12 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-lg font-black focus:outline-none focus:border-neutral-900 transition-colors text-center" />
+                {/* Total Quantity Input */}
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center">
+                    <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">Total Quantity</label>
+                    <span className="text-xs font-bold text-neutral-400">Total units</span>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editItemForm.quantity}
+                    onChange={e => {
+                      const newTot = Math.max(0, parseInt(e.target.value) || 0);
+                      const currentBreakdown = { ...editItemForm.colorBreakdown };
+                      const colorKeys = Object.keys(currentBreakdown);
+                      if (colorKeys.length > 1) {
+                        const base = Math.floor(newTot / colorKeys.length);
+                        const rem = newTot % colorKeys.length;
+                        colorKeys.forEach((k, idx) => {
+                          currentBreakdown[k] = base + (idx < rem ? 1 : 0);
+                        });
+                      } else if (colorKeys.length === 1) {
+                        currentBreakdown[colorKeys[0]] = newTot;
+                      }
+                      setEditItemForm(p => ({
+                        ...p,
+                        quantity: newTot,
+                        colorBreakdown: currentBreakdown
+                      }));
+                    }}
+                    required
+                    className="w-full h-12 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-xl font-black focus:outline-none focus:border-neutral-900 transition-colors text-center"
+                  />
                 </div>
-                <div className="space-y-2">
-                  <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">Remark <span className="text-neutral-400 font-medium normal-case tracking-normal">(reason for change)</span></label>
-                  <input type="text" value={editItemForm.remark} onChange={e => setEditItemForm(p => ({ ...p, remark: e.target.value }))}
-                    placeholder="e.g. Only 5 units available"
-                    className="w-full h-11 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-sm placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900 transition-colors" />
+
+                {/* Per-Color Inputs if multiple colors */}
+                {editItemForm.isMultiColor && editItemForm.colorBreakdown && (
+                  <div className="bg-neutral-50 rounded-2xl p-4 space-y-2 border border-neutral-100">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400 mb-1">Color Breakdown</p>
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                      {Object.entries(editItemForm.colorBreakdown).map(([colorName, qty]) => (
+                        <div key={colorName} className="flex items-center justify-between gap-3 bg-white px-3 py-2 rounded-xl border border-neutral-200">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: getColorHex(colorName) }} />
+                            <span className="text-xs font-bold text-neutral-800 truncate">{colorName}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={qty}
+                            onChange={e => {
+                              const newCQty = Math.max(0, parseInt(e.target.value) || 0);
+                              const updatedBreakdown = {
+                                ...editItemForm.colorBreakdown,
+                                [colorName]: newCQty
+                              };
+                              const sumQty = Object.values(updatedBreakdown).reduce((a, b) => a + b, 0);
+                              setEditItemForm(p => ({
+                                ...p,
+                                quantity: sumQty,
+                                colorBreakdown: updatedBreakdown
+                              }));
+                            }}
+                            className="w-20 h-8 px-2 rounded-lg border border-neutral-200 text-xs font-black text-center focus:outline-none focus:border-neutral-900"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Remark Input */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">
+                    Remark <span className="text-neutral-400 font-medium normal-case tracking-normal">(reason for change)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editItemForm.remark}
+                    onChange={e => setEditItemForm(p => ({ ...p, remark: e.target.value }))}
+                    placeholder="e.g. Adjusted due to warehouse stock"
+                    className="w-full h-11 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-sm placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900 transition-colors"
+                  />
                 </div>
-                <button type="submit" disabled={savingItem}
-                  className="w-full py-3.5 bg-neutral-900 text-white font-black uppercase tracking-widest rounded-2xl flex items-center justify-center gap-2 hover:bg-neutral-700 transition-colors disabled:opacity-50">
+
+                <button
+                  type="submit"
+                  disabled={savingItem}
+                  className="w-full py-4 bg-neutral-900 text-white font-black uppercase tracking-widest rounded-2xl flex items-center justify-center gap-2 hover:bg-neutral-700 transition-colors disabled:opacity-50 mt-2"
+                >
                   {savingItem ? <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" /> : 'Save Changes'}
                 </button>
               </form>
@@ -1073,8 +1346,272 @@ const WarehouseDashboard = () => {
           </div>
         </>
       )}
+
+
+      {/* ── Upload & Match Invoice Dialog ─────────────────────────────────── */}
+      {invoiceDialog.open && (
+        <>
+          <div className="fixed inset-0 bg-black/60 z-50 backdrop-blur-sm" onClick={() => !invoiceDialog.uploading && !invoiceDialog.syncing && setInvoiceDialog(p => ({ ...p, open: false }))} />
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+            <div className="bg-white rounded-3xl p-6 sm:p-8 w-full max-w-4xl shadow-2xl my-auto max-h-[90vh] flex flex-col font-['Outfit']" onClick={e => e.stopPropagation()}>
+              
+              {/* Modal Header */}
+              <div className="flex items-center justify-between pb-4 border-b border-neutral-100 flex-shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-neutral-900 text-white flex items-center justify-center">
+                    <FileSpreadsheet className="w-5 h-5 text-blue-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-black text-neutral-900">Upload & Match ERP Invoice</h3>
+                    <p className="text-xs text-neutral-500 font-medium">
+                      Order #{invoiceDialog.order?.order_number} · {invoiceDialog.order?.user_name}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => !invoiceDialog.uploading && !invoiceDialog.syncing && setInvoiceDialog(p => ({ ...p, open: false }))}
+                  className="p-2 rounded-xl hover:bg-neutral-100 text-neutral-400 hover:text-neutral-900 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto py-5 space-y-6">
+                
+                {/* Mode 1: File Dropzone (if no parsed data yet) */}
+                {!invoiceDialog.parsedData && (
+                  <div className="space-y-4">
+                    <div className="bg-blue-50/60 rounded-2xl p-4 border border-blue-100 text-xs text-blue-900">
+                      <p className="font-bold flex items-center gap-1.5 mb-1 text-blue-950">
+                        <FileCheck className="w-4 h-4 text-blue-600" /> Auto-Quantity Matching
+                      </p>
+                      Upload your ERP Tax Invoice (PDF or Excel). We will automatically extract the invoice number, date, LR number, E-way bill number, and match line items against the distributor's order.
+                    </div>
+
+                    <FileDropZone
+                      file={invoiceDialog.file}
+                      onFile={handleInvoiceFileUpload}
+                      accept=".pdf,.xlsx,.xls,.csv"
+                    />
+
+                    {invoiceDialog.uploading && (
+                      <div className="py-8 text-center space-y-3">
+                        <div className="w-10 h-10 border-4 border-neutral-200 border-t-neutral-900 rounded-full animate-spin mx-auto" />
+                        <p className="text-sm font-bold text-neutral-800">Reading & parsing invoice line items...</p>
+                        <p className="text-xs text-neutral-400">Extracting quantities, colors, HSN, and metadata</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Mode 2: Comparison & Sync Review */}
+                {invoiceDialog.parsedData && (
+                  <div className="space-y-5">
+                    
+                    {/* Metadata summary bar */}
+                    <div className="bg-neutral-900 text-white rounded-2xl p-4 sm:p-5">
+                      <div className="flex items-center justify-between mb-3 pb-3 border-b border-neutral-800">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-widest text-blue-400">Invoice Metadata</span>
+                          <span className="text-xs font-black text-white px-2 py-0.5 bg-neutral-800 rounded-md">
+                            {invoiceDialog.metadata?.invoice_no || 'Extracted'}
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => setInvoiceDialog(p => ({ ...p, parsedData: null, file: null, itemsToSync: [] }))}
+                          className="text-xs font-bold text-neutral-400 hover:text-white underline"
+                        >
+                          Upload Different File
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div>
+                          <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">Invoice Date</p>
+                          <p className="font-bold text-neutral-200 mt-0.5">{invoiceDialog.metadata?.invoice_date || '—'}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">LR Number</p>
+                          <p className="font-bold text-neutral-200 mt-0.5">{invoiceDialog.metadata?.lr_no || '—'}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">E-Way Bill</p>
+                          <p className="font-bold text-neutral-200 mt-0.5">{invoiceDialog.metadata?.eway_bill_no || '—'}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">Challan No</p>
+                          <p className="font-bold text-neutral-200 mt-0.5">{invoiceDialog.metadata?.challan_no || '—'}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Summary comparison badges */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-neutral-50 rounded-2xl p-4 border border-neutral-200">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Order Quantity</p>
+                        <p className="text-2xl font-black text-neutral-900 mt-1">{invoiceDialog.parsedData.summary?.order_total_qty || 0} <span className="text-xs font-bold text-neutral-500">units</span></p>
+                        <p className="text-xs text-neutral-500 mt-0.5 font-bold">₹{Number(invoiceDialog.parsedData.summary?.order_total_amount || 0).toLocaleString('en-IN')}</p>
+                      </div>
+
+                      <div className="bg-blue-50 rounded-2xl p-4 border border-blue-100">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-blue-600">Invoice Quantity</p>
+                        <p className="text-2xl font-black text-blue-950 mt-1">{invoiceDialog.parsedData.summary?.invoice_total_qty || 0} <span className="text-xs font-bold text-blue-600">units</span></p>
+                        <p className="text-xs text-blue-700 mt-0.5 font-bold">₹{Number(invoiceDialog.parsedData.summary?.invoice_grand_total || 0).toLocaleString('en-IN')}</p>
+                      </div>
+
+                      <div className={`rounded-2xl p-4 border ${
+                        (invoiceDialog.parsedData.summary?.qty_diff || 0) === 0
+                          ? 'bg-green-50 border-green-200 text-green-900'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}>
+                        <p className="text-[10px] font-black uppercase tracking-widest opacity-75">Difference</p>
+                        <p className="text-2xl font-black mt-1">
+                          {(invoiceDialog.parsedData.summary?.qty_diff || 0) > 0 ? `+${invoiceDialog.parsedData.summary?.qty_diff}` : invoiceDialog.parsedData.summary?.qty_diff || 0}
+                          <span className="text-xs font-bold ml-1">units</span>
+                        </p>
+                        <p className="text-xs font-bold mt-0.5">
+                          {(invoiceDialog.parsedData.summary?.qty_diff || 0) === 0 ? '✓ Exact quantity match' : 'Quantities will be synced'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Comparison Table */}
+                    <div className="border border-neutral-200 rounded-2xl overflow-hidden">
+                      <div className="bg-neutral-50 px-4 py-3 border-b border-neutral-200 flex items-center justify-between">
+                        <span className="text-xs font-black uppercase tracking-widest text-neutral-600">
+                          Line Items Comparison ({invoiceDialog.itemsToSync.length})
+                        </span>
+                        <span className="text-[10px] font-bold text-neutral-400">
+                          Green = Matched · Amber = Adjusted Qty · Blue = Extra/New
+                        </span>
+                      </div>
+
+                      <div className="overflow-x-auto max-h-[320px] overflow-y-auto">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead className="bg-white sticky top-0 border-b border-neutral-100 z-10">
+                            <tr className="text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                              <th className="py-2.5 px-3">Product / Model</th>
+                              <th className="py-2.5 px-2">Color</th>
+                              <th className="py-2.5 px-2 text-center">Order Qty</th>
+                              <th className="py-2.5 px-2 text-center">Inv Qty</th>
+                              <th className="py-2.5 px-2 text-center">Diff</th>
+                              <th className="py-2.5 px-3 text-right">Rate / Unit</th>
+                              <th className="py-2.5 px-3 text-center">Sync Qty</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-neutral-100">
+                            {invoiceDialog.itemsToSync.map((row, idx) => {
+                              const diff = row.diff || 0;
+
+                              return (
+                                <tr key={idx} className={`hover:bg-neutral-50/80 transition-colors ${!row.selected ? 'opacity-40' : ''}`}>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-bold text-neutral-900 truncate max-w-[220px]" title={row.product_name || row.invoice_desc}>
+                                      {row.product_name || row.invoice_desc}
+                                    </div>
+                                    {row.invoice_code && (
+                                      <span className="text-[10px] text-neutral-400">{row.invoice_code}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-2">
+                                    <span className="inline-flex items-center gap-1 font-bold text-neutral-700">
+                                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: getColorHex(row.color) }} />
+                                      {row.color || 'Standard'}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-2 text-center font-bold text-neutral-600">
+                                    {row.order_qty}
+                                  </td>
+                                  <td className="py-2.5 px-2 text-center font-black text-neutral-900">
+                                    {row.invoice_qty}
+                                  </td>
+                                  <td className="py-2.5 px-2 text-center">
+                                    {diff === 0 ? (
+                                      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-green-100 text-green-700">0</span>
+                                    ) : diff > 0 ? (
+                                      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-700">+{diff}</span>
+                                    ) : (
+                                      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-700">{diff}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-bold text-neutral-700">
+                                    ₹{Math.round(row.invoice_rate || row.price || 0).toLocaleString('en-IN')}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={row.apply_qty !== undefined ? row.apply_qty : row.invoice_qty}
+                                      onChange={e => {
+                                        const val = Math.max(0, parseInt(e.target.value) || 0);
+                                        const updated = [...invoiceDialog.itemsToSync];
+                                        updated[idx].apply_qty = val;
+                                        setInvoiceDialog(p => ({ ...p, itemsToSync: updated }));
+                                      }}
+                                      className="w-16 h-7 px-1.5 rounded-lg border border-neutral-200 text-center font-black text-xs focus:outline-none focus:border-neutral-900"
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* Remark & Action Form */}
+                    <div className="space-y-2">
+                      <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">
+                        Sync Remark <span className="text-neutral-400 font-medium normal-case tracking-normal">(optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={invoiceDialog.remark}
+                        onChange={e => setInvoiceDialog(p => ({ ...p, remark: e.target.value }))}
+                        placeholder="e.g. Quantities matched against Tax Invoice"
+                        className="w-full h-11 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-sm placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
+                      />
+                    </div>
+
+                  </div>
+                )}
+
+              </div>
+
+              {/* Modal Footer */}
+              {invoiceDialog.parsedData && (
+                <div className="pt-4 border-t border-neutral-100 flex items-center justify-end gap-3 flex-shrink-0">
+                  <button
+                    onClick={() => setInvoiceDialog(p => ({ ...p, open: false }))}
+                    className="px-5 py-3 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-600 hover:text-neutral-900 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleApplyInvoiceSync}
+                    disabled={invoiceDialog.syncing}
+                    className="px-6 py-3 bg-neutral-900 text-white rounded-xl text-xs font-black uppercase tracking-widest hover:bg-neutral-700 transition-colors flex items-center gap-2 disabled:opacity-50 shadow-md"
+                  >
+                    {invoiceDialog.syncing ? (
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" /> Apply & Sync Order ({invoiceDialog.itemsToSync.reduce((a, b) => a + (b.apply_qty !== undefined ? b.apply_qty : b.invoice_qty), 0)} units)
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+            </div>
+          </div>
+        </>
+      )}
+
     </div>
   );
 };
 
 export default WarehouseDashboard;
+

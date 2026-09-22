@@ -38,6 +38,11 @@ import zipfile
 import shutil
 import asyncio
 from interakt_service import interakt_service
+try:
+    from services.invoice_service import parse_invoice_file, match_invoice_items
+except ImportError:
+    from .services.invoice_service import parse_invoice_file, match_invoice_items
+
 
 
 ROOT_DIR = Path(__file__).parent
@@ -323,6 +328,34 @@ class Order(BaseModel):
     lr_document_url: Optional[str] = None
     warehouse_notes: Optional[str] = None
     shipped_at: Optional[Any] = None
+    invoice_no: Optional[str] = None
+    invoice_date: Optional[str] = None
+    invoice_url: Optional[str] = None
+    eway_bill_no: Optional[str] = None
+    challan_no: Optional[str] = None
+    invoice_synced_at: Optional[Any] = None
+    item_edit_remarks: Optional[List[dict]] = None
+
+
+class InvoiceSyncItem(BaseModel):
+    product_id: Optional[str] = None
+    product_name: Optional[str] = None
+    color: Optional[str] = "Standard"
+    quantity: int = Field(default=0, ge=0)
+    price: float = Field(default=0.0, ge=0)
+
+
+class InvoiceSyncRequest(BaseModel):
+    file_url: Optional[str] = None
+    file_name: Optional[str] = None
+    invoice_no: Optional[str] = None
+    invoice_date: Optional[str] = None
+    lr_no: Optional[str] = None
+    eway_bill_no: Optional[str] = None
+    challan_no: Optional[str] = None
+    items: List[InvoiceSyncItem] = []
+    remark: Optional[str] = None
+
 
 class OrderCreate(BaseModel):
     items: List[CartItem] = Field(min_length=1)
@@ -3085,7 +3118,8 @@ async def update_order_item_qty(
     order_id: str,
     product_id: str = Body(...),
     color: Optional[str] = Body(None),
-    quantity: int = Body(...),
+    quantity: Optional[int] = Body(None),
+    color_breakdown: Optional[dict] = Body(None),
     remark: Optional[str] = Body(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     current_user: User = Depends(get_ops_user)
@@ -3097,9 +3131,6 @@ async def update_order_item_qty(
     if current_user.role == "warehouse" and order.get("status") not in ["confirmed", "processing"]:
         raise HTTPException(status_code=403, detail="Warehouse can only edit confirmed or new processing orders")
 
-    if quantity < 0:
-        raise HTTPException(status_code=400, detail="Quantity cannot be negative")
-
     items = order.get('items', [])
     if not items:
         raise HTTPException(status_code=404, detail="No items found in this order")
@@ -3110,42 +3141,73 @@ async def update_order_item_qty(
         matching_items = [i for i in items if i.get('product_name') == product_id]
 
     if not matching_items:
-        raise HTTPException(status_code=404, detail="Product not found in this order")
+        raise HTTPException(status_code=404, detail=f"Product {product_id} not found in this order")
 
     updated = False
     old_qty = 0
+    new_qty = 0
     diff = 0
     color_diffs = {}
 
-    # Case 1: Specific color provided
-    if color and color.lower() not in ["all", "total", "standard", ""]:
+    # Case A: Detailed color breakdown provided
+    if color_breakdown and isinstance(color_breakdown, dict):
+        old_qty = sum(i.get('quantity', 0) for i in matching_items)
+        for col_name, target_qty in color_breakdown.items():
+            t_qty = max(0, int(target_qty))
+            m_item = next((i for i in matching_items if (i.get('color') or '').strip().lower() == str(col_name).strip().lower()), None)
+            if m_item:
+                old_c = m_item.get('quantity', 0)
+                c_diff = t_qty - old_c
+                m_item['quantity'] = t_qty
+                color_diffs[m_item.get('color') or col_name] = c_diff
+            else:
+                new_item = {
+                    "product_id": product_id,
+                    "color": col_name,
+                    "quantity": t_qty,
+                    "price": matching_items[0].get('price', 0),
+                    "product_name": matching_items[0].get('product_name')
+                }
+                items.append(new_item)
+                matching_items.append(new_item)
+                color_diffs[col_name] = t_qty
+        new_qty = sum(i.get('quantity', 0) for i in matching_items)
+        diff = new_qty - old_qty
+        updated = True
+
+    # Case B: Specific single color provided
+    elif color and color.strip().lower() not in ["all", "total", "standard", ""]:
         for item in matching_items:
             item_color = (item.get('color') or '').strip().lower()
             if item_color == color.strip().lower():
                 old_qty = item.get('quantity', 0)
-                diff = quantity - old_qty
-                item['quantity'] = quantity
-                color_diffs[item.get('color')] = diff
+                target_q = max(0, int(quantity if quantity is not None else old_qty))
+                diff = target_q - old_qty
+                item['quantity'] = target_q
+                color_diffs[item.get('color') or color] = diff
+                new_qty = target_q
                 updated = True
                 break
 
-    # Case 2: Product-level or balanced assortment edit
+    # Case C: Product-level total quantity edit
     if not updated:
         old_qty = sum(i.get('quantity', 0) for i in matching_items)
-        diff = quantity - old_qty
+        target_q = max(0, int(quantity if quantity is not None else old_qty))
+        new_qty = target_q
+        diff = target_q - old_qty
         n_items = len(matching_items)
 
         if n_items == 1:
-            matching_items[0]['quantity'] = quantity
+            matching_items[0]['quantity'] = target_q
             c_name = matching_items[0].get('color')
             color_diffs[c_name] = diff
         else:
-            base_q = quantity // n_items
-            rem_q = quantity % n_items
+            base_q = target_q // n_items
+            rem_q = target_q % n_items
             for idx, m_item in enumerate(matching_items):
-                new_q = base_q + (1 if idx < rem_q else 0)
-                c_diff = new_q - m_item.get('quantity', 0)
-                m_item['quantity'] = new_q
+                new_c_qty = base_q + (1 if idx < rem_q else 0)
+                c_diff = new_c_qty - m_item.get('quantity', 0)
+                m_item['quantity'] = new_c_qty
                 c_name = m_item.get('color')
                 color_diffs[c_name] = c_diff
 
@@ -3154,7 +3216,7 @@ async def update_order_item_qty(
     new_total = sum(i.get('price', 0) * i.get('quantity', 0) for i in items)
     update_payload: dict = {"items": items, "total_amount": round(new_total)}
 
-    remark_text = remark or f"Quantity adjusted from {old_qty} to {quantity}"
+    remark_text = remark or f"Quantity adjusted from {old_qty} to {new_qty}"
     remark_entry = {
         "text": remark_text,
         "by": current_user.name,
@@ -3162,9 +3224,10 @@ async def update_order_item_qty(
         "product_id": product_id,
         "color": color or "Total",
         "old_qty": old_qty,
-        "new_qty": quantity,
+        "new_qty": new_qty,
     }
     update_payload["$push"] = {"item_edit_remarks": remark_entry}  # type: ignore
+
 
     set_payload = {k: v for k, v in update_payload.items() if k != "$push"}
     push_payload = update_payload.get("$push")
@@ -3218,6 +3281,192 @@ async def update_order_item_qty(
         background_tasks.add_task(try_send_remarks)
 
     return {"message": "Quantity updated successfully", "new_total": new_total}
+
+
+@api_router.post("/orders/{order_id}/invoice/upload")
+async def upload_and_parse_invoice(
+    order_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_ops_user)
+):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    content = await file.read()
+    if not content or len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    file_url = None
+    if os.environ.get('CLOUDINARY_API_KEY'):
+        try:
+            loop = asyncio.get_event_loop()
+            def _upload():
+                return cloudinary.uploader.upload(
+                    content,
+                    folder="priority_bags_invoices",
+                    resource_type="auto"
+                )
+            result = await loop.run_in_executor(None, _upload)
+            file_url = result.get("secure_url")
+        except Exception as e:
+            logging.error(f"Invoice upload to Cloudinary failed: {e}")
+
+    if not file_url:
+        invoices_dir = UPLOAD_DIR / "invoices"
+        invoices_dir.mkdir(exist_ok=True)
+        ext = os.path.splitext(file.filename or "")[1] or ".pdf"
+        clean_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', file.filename or "invoice")
+        fname = f"{order_id}_{uuid.uuid4().hex[:6]}_{clean_name}"
+        fpath = invoices_dir / fname
+        with open(fpath, "wb") as fw:
+            fw.write(content)
+        file_url = f"/uploads/invoices/{fname}"
+
+    try:
+        parsed_data = parse_invoice_file(content, file.filename or "invoice.pdf")
+    except Exception as parse_err:
+        logging.error(f"Invoice parsing failed: {parse_err}")
+        raise HTTPException(status_code=422, detail=f"Failed to parse invoice: {str(parse_err)}")
+
+    db_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "price": 1, "colors": 1}).to_list(1000)
+
+    order_items = order.get("items", []) or []
+    prod_name_map = {p["id"]: p.get("name") for p in db_products}
+    for item in order_items:
+        if not item.get("product_name") and item.get("product_id"):
+            item["product_name"] = prod_name_map.get(item["product_id"], "Product")
+
+    comparison = match_invoice_items(parsed_data["items"], order_items, db_products)
+
+    order_total_qty = sum(int(i.get("quantity", 0)) for i in order_items)
+    invoice_total_qty = parsed_data["metadata"].get("total_units") or sum(int(i.get("quantity", 0)) for i in parsed_data["items"])
+
+    return {
+        "file_url": file_url,
+        "file_name": file.filename,
+        "metadata": parsed_data["metadata"],
+        "comparison": comparison,
+        "summary": {
+            "order_total_qty": order_total_qty,
+            "invoice_total_qty": invoice_total_qty,
+            "qty_diff": invoice_total_qty - order_total_qty,
+            "order_total_amount": round(order.get("total_amount", 0)),
+            "invoice_grand_total": round(parsed_data["metadata"].get("grand_total", 0)),
+            "total_items_in_order": len(order_items),
+            "total_items_in_invoice": len(parsed_data["items"])
+        }
+    }
+
+
+@api_router.post("/orders/{order_id}/invoice/apply-sync")
+async def apply_invoice_sync(
+    order_id: str,
+    payload: InvoiceSyncRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_ops_user)
+):
+    order = await db.orders.find_one({"id": order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    old_items = order.get("items", []) or []
+    
+    old_qty_map = {}
+    for it in old_items:
+        key = (it.get("product_id"), (it.get("color") or "Standard").strip().title())
+        old_qty_map[key] = old_qty_map.get(key, 0) + int(it.get("quantity", 0))
+
+    new_items_list = []
+    new_qty_map = {}
+    total_amount = 0.0
+
+    for it in payload.items:
+        qty = int(it.quantity)
+        if qty <= 0:
+            continue
+        p_id = it.product_id or str(uuid.uuid4())
+        c_name = (it.color or "Standard").strip().title()
+        price = float(it.price or 0.0)
+        
+        new_items_list.append({
+            "product_id": p_id,
+            "product_name": it.product_name or "Product",
+            "color": c_name,
+            "quantity": qty,
+            "price": price
+        })
+        key = (p_id, c_name)
+        new_qty_map[key] = new_qty_map.get(key, 0) + qty
+        total_amount += qty * price
+
+    all_keys = set(old_qty_map.keys()).union(set(new_qty_map.keys()))
+    if order.get("status") not in ["cancelled", "delivered"]:
+        for (p_id, c_name) in all_keys:
+            if not p_id or p_id.startswith("custom_"):
+                continue
+            o_q = old_qty_map.get((p_id, c_name), 0)
+            n_q = new_qty_map.get((p_id, c_name), 0)
+            diff = n_q - o_q
+            if diff != 0:
+                try:
+                    await db.products.update_one(
+                        {"id": p_id},
+                        {"$inc": {"stock": -diff}}
+                    )
+                    if c_name and c_name.lower() != "standard":
+                        await db.products.update_one(
+                            {
+                                "id": p_id,
+                                "colors.name": {"$regex": f"^{re.escape(c_name)}$", "$options": "i"}
+                            },
+                            {"$inc": {"colors.$.stock": -diff}}
+                        )
+                except Exception as stock_err:
+                    logging.warning(f"Stock sync warning for {p_id} ({c_name}): {stock_err}")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    update_fields: dict = {
+        "items": new_items_list,
+        "total_amount": round(total_amount),
+        "invoice_synced_at": now_iso
+    }
+    if payload.invoice_no:
+        update_fields["invoice_no"] = payload.invoice_no
+    if payload.invoice_date:
+        update_fields["invoice_date"] = payload.invoice_date
+    if payload.lr_no:
+        update_fields["lr_no"] = payload.lr_no
+    if payload.eway_bill_no:
+        update_fields["eway_bill_no"] = payload.eway_bill_no
+    if payload.challan_no:
+        update_fields["challan_no"] = payload.challan_no
+    if payload.file_url:
+        update_fields["invoice_url"] = payload.file_url
+
+    remark_text = payload.remark or f"Invoice #{payload.invoice_no or ''} synced with {len(new_items_list)} items"
+    remark_entry = {
+        "text": remark_text,
+        "by": current_user.name,
+        "at": now_iso,
+        "invoice_no": payload.invoice_no,
+        "lr_no": payload.lr_no,
+        "type": "invoice_sync"
+    }
+
+    await db.orders.update_one(
+        {"id": order_id},
+        {
+            "$set": update_fields,
+            "$push": {"item_edit_remarks": remark_entry}
+        }
+    )
+
+    refreshed_order = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    return {
+        "message": "Invoice quantities and details synced successfully",
+        "order": refreshed_order
+    }
 
 
 @api_router.put("/orders/{order_id}/punch")
