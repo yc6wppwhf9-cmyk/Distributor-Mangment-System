@@ -3084,7 +3084,7 @@ async def update_order_notes(
 async def update_order_item_qty(
     order_id: str,
     product_id: str = Body(...),
-    color: str = Body(...),
+    color: Optional[str] = Body(None),
     quantity: int = Body(...),
     remark: Optional[str] = Body(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
@@ -3094,44 +3094,78 @@ async def update_order_item_qty(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    if current_user.role == "warehouse" and order.get("status") not in ["confirmed"]:
-        raise HTTPException(status_code=403, detail="Warehouse can only edit confirmed orders")
+    if current_user.role == "warehouse" and order.get("status") not in ["confirmed", "processing"]:
+        raise HTTPException(status_code=403, detail="Warehouse can only edit confirmed or new processing orders")
+
+    if quantity < 0:
+        raise HTTPException(status_code=400, detail="Quantity cannot be negative")
 
     items = order.get('items', [])
+    if not items:
+        raise HTTPException(status_code=404, detail="No items found in this order")
+
+    # Find all items matching this product_id
+    matching_items = [i for i in items if i.get('product_id') == product_id]
+    if not matching_items:
+        matching_items = [i for i in items if i.get('product_name') == product_id]
+
+    if not matching_items:
+        raise HTTPException(status_code=404, detail="Product not found in this order")
+
     updated = False
     old_qty = 0
+    diff = 0
+    color_diffs = {}
 
-    for item in items:
-        if item.get('product_id') == product_id and item.get('color') == color:
-            old_qty = item['quantity']
-            item['quantity'] = quantity
-            updated = True
-            break
+    # Case 1: Specific color provided
+    if color and color.lower() not in ["all", "total", "standard", ""]:
+        for item in matching_items:
+            item_color = (item.get('color') or '').strip().lower()
+            if item_color == color.strip().lower():
+                old_qty = item.get('quantity', 0)
+                diff = quantity - old_qty
+                item['quantity'] = quantity
+                color_diffs[item.get('color')] = diff
+                updated = True
+                break
 
+    # Case 2: Product-level or balanced assortment edit
     if not updated:
-        raise HTTPException(status_code=404, detail="Item not found in order")
+        old_qty = sum(i.get('quantity', 0) for i in matching_items)
+        diff = quantity - old_qty
+        n_items = len(matching_items)
 
-    diff = quantity - old_qty
-    if diff == 0:
-        return {"message": "No change in quantity"}
+        if n_items == 1:
+            matching_items[0]['quantity'] = quantity
+            c_name = matching_items[0].get('color')
+            color_diffs[c_name] = diff
+        else:
+            base_q = quantity // n_items
+            rem_q = quantity % n_items
+            for idx, m_item in enumerate(matching_items):
+                new_q = base_q + (1 if idx < rem_q else 0)
+                c_diff = new_q - m_item.get('quantity', 0)
+                m_item['quantity'] = new_q
+                c_name = m_item.get('color')
+                color_diffs[c_name] = c_diff
+
+        updated = True
 
     new_total = sum(i.get('price', 0) * i.get('quantity', 0) for i in items)
+    update_payload: dict = {"items": items, "total_amount": round(new_total)}
 
-    update_payload: dict = {"items": items, "total_amount": new_total}
+    remark_text = remark or f"Quantity adjusted from {old_qty} to {quantity}"
+    remark_entry = {
+        "text": remark_text,
+        "by": current_user.name,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "product_id": product_id,
+        "color": color or "Total",
+        "old_qty": old_qty,
+        "new_qty": quantity,
+    }
+    update_payload["$push"] = {"item_edit_remarks": remark_entry}  # type: ignore
 
-    if remark:
-        remark_entry = {
-            "text": remark,
-            "by": current_user.name,
-            "at": datetime.now(timezone.utc).isoformat(),
-            "product_id": product_id,
-            "color": color,
-            "old_qty": old_qty,
-            "new_qty": quantity,
-        }
-        update_payload["$push"] = {"item_edit_remarks": remark_entry}  # type: ignore
-
-    # Separate $set and $push for MongoDB
     set_payload = {k: v for k, v in update_payload.items() if k != "$push"}
     push_payload = update_payload.get("$push")
 
@@ -3141,52 +3175,50 @@ async def update_order_item_qty(
 
     await db.orders.update_one({"id": order_id}, mongo_update)
 
+    # Adjust live stock in products collection safely
     if order.get('status') not in ['cancelled', 'delivered']:
-        await db.products.update_one(
-            {"id": product_id},
-            {
-                "$inc": {
-                    "stock": -diff,
-                    "colors.$[elem].stock": -diff
-                }
-            },
-            array_filters=[{"elem.name": color}]
-        )
-
-    # ─── WhatsApp Notifications ───
-    if remark:
-        # 1. Notify Distributor
-        user = await db.users.find_one({"id": order["user_id"]})
-        if user and user.get("phone"):
-            interakt_service.send_order_edit_remark(
-                phone=user["phone"],
-                order_number=order["order_number"],
-                remark=remark,
-                editor_role=current_user.role
-            )
-            
-            # 2. Notify Sales Reps in the same City Coverage
-            if user.get("city"):
-                dist_city = user["city"].strip()
-                all_sales = await db.users.find({"role": "sales"}).to_list(length=1000)
-                for sr in all_sales:
-                    sr_coverage = [z.strip().lower() for z in sr.get("zone", "").split(",")]
-                    if dist_city.lower() in sr_coverage and sr.get("phone"):
-                        interakt_service.send_order_edit_remark(
-                            phone=sr["phone"],
-                            order_number=order["order_number"],
-                            remark=remark,
-                            editor_role=current_user.role
+        try:
+            if diff != 0:
+                await db.products.update_one(
+                    {"id": product_id},
+                    {"$inc": {"stock": -diff}}
+                )
+            for c_name, c_diff in color_diffs.items():
+                if c_name and c_diff != 0 and c_name.lower() != 'standard':
+                    try:
+                        await db.products.update_one(
+                            {
+                                "id": product_id,
+                                "colors.name": {"$regex": f"^{re.escape(c_name)}$", "$options": "i"}
+                            },
+                            {"$inc": {"colors.$.stock": -c_diff}}
                         )
-                        # Email
-                        if sr.get("email"):
-                            background_tasks.add_task(send_order_edit_email, order, remark, current_user.role, sr["email"])
-                
-                # 3. Email to Distributor
-                if user.get("email"):
-                    background_tasks.add_task(send_order_edit_email, order, remark, current_user.role, user["email"])
+                    except Exception as col_err:
+                        logging.warning(f"Could not update color stock for {product_id} color {c_name}: {col_err}")
+        except Exception as stock_err:
+            logging.error(f"Stock adjustment error during quantity edit: {stock_err}")
 
-    return {"message": "Quantity updated", "new_total": new_total}
+    # WhatsApp Notifications (non-blocking)
+    if remark:
+        async def try_send_remarks():
+            try:
+                user = await db.users.find_one({"id": order.get("user_id")})
+                if user and user.get("phone"):
+                    interakt_service.send_order_edit_remark(
+                        phone=user["phone"],
+                        order_number=order.get("order_number", order_id),
+                        remark=remark,
+                        editor_role=current_user.role
+                    )
+                if user and user.get("email"):
+                    background_tasks.add_task(send_order_edit_email, order, remark, current_user.role, user["email"])
+            except Exception as e:
+                logging.error(f"Failed to send remark notifications: {e}")
+
+        background_tasks.add_task(try_send_remarks)
+
+    return {"message": "Quantity updated successfully", "new_total": new_total}
+
 
 @api_router.put("/orders/{order_id}/punch")
 async def toggle_order_punch(

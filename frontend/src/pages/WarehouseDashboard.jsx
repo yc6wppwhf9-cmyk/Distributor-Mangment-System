@@ -326,22 +326,39 @@ const WarehouseDashboard = () => {
     finally { setSavingNotes(false); }
   };
 
-  const openEditItem = (order, item) => { setEditItemForm({ quantity: item.quantity, remark: '' }); setEditItemDialog({ open: true, order, item }); };
+  const openEditItem = (order, item) => { 
+    setEditItemForm({ 
+      quantity: item.quantity, 
+      remark: '',
+      color: item.colorList?.length === 1 ? item.colorList[0].color : 'all'
+    }); 
+    setEditItemDialog({ open: true, order, item }); 
+  };
 
   const saveItemQty = async (e) => {
     e.preventDefault();
     const { order, item } = editItemDialog;
     setSavingItem(true);
     try {
-      await api.put(`/orders/${order.id}/items/quantity`, { product_id: item.product_id, color: item.color, quantity: Number(editItemForm.quantity), remark: editItemForm.remark.trim() || undefined });
-      toast.success('Quantity updated');
+      await api.put(`/orders/${order.id}/items/quantity`, { 
+        product_id: item.product_id, 
+        color: editItemForm.color === 'all' ? undefined : (editItemForm.color || item.color || undefined), 
+        quantity: Number(editItemForm.quantity), 
+        remark: editItemForm.remark.trim() || undefined 
+      });
+      toast.success('Quantity updated successfully');
       setEditItemDialog({ open: false, order: null, item: null });
       const refreshed = await api.get(`/orders/${order.id}`);
       setSelectedOrder(refreshed.data);
       fetchOrders();
-    } catch (err) { toast.error(err.response?.data?.detail || 'Failed'); }
-    finally { setSavingItem(false); }
+      fetchCounts();
+    } catch (err) { 
+      toast.error(err.response?.data?.detail || 'Failed to update quantity'); 
+    } finally { 
+      setSavingItem(false); 
+    }
   };
+
 
   const filteredStock = stockData.filter(p =>
     !stockSearch.trim() ||
@@ -833,32 +850,60 @@ const WarehouseDashboard = () => {
               <div>
                 <div className="flex items-center justify-between mb-3">
                   <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">Items ({selectedOrder.items?.length})</p>
-                  {selectedOrder.status === 'confirmed' && <span className="text-[10px] text-neutral-400">Tap pencil to edit qty</span>}
+                  {['confirmed', 'processing'].includes(selectedOrder.status) && <span className="text-[10px] text-neutral-400">Tap pencil to edit qty</span>}
                 </div>
                 <div className="space-y-2">
                   {(() => {
                     const aggregated = {};
                     selectedOrder.items?.forEach(item => {
-                      if (!aggregated[item.product_id]) aggregated[item.product_id] = { ...item, quantity: 0 };
-                      aggregated[item.product_id].quantity += item.quantity;
+                      const pid = item.product_id;
+                      if (!aggregated[pid]) {
+                        aggregated[pid] = {
+                          ...item,
+                          product_id: pid,
+                          product_name: item.product_name,
+                          price: item.price,
+                          quantity: 0,
+                          colorList: []
+                        };
+                      }
+                      aggregated[pid].quantity += item.quantity;
+                      aggregated[pid].colorList.push({
+                        color: item.color || 'Standard',
+                        quantity: item.quantity
+                      });
                     });
                     return Object.values(aggregated).map((item, idx) => {
                       const prod = stockData.find(p => p.id === item.product_id);
+                      const displayName = prod?.name || item.product_name || 'Product';
+                      const itemWithMeta = { ...item, product_name: displayName };
                       return (
-                        <div key={idx} className="flex items-center justify-between py-3 border-b border-neutral-100 last:border-0">
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-bold text-neutral-900">{prod?.name || item.product_name || 'Product'}</p>
-                            <p className="text-xs text-neutral-400">Total Qty: <span className="font-black">{item.quantity}</span></p>
+                        <div key={idx} className="py-3 border-b border-neutral-100 last:border-0">
+                          <div className="flex items-center justify-between">
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-bold text-neutral-900">{displayName}</p>
+                              <p className="text-xs text-neutral-400">Total Qty: <span className="font-black text-neutral-800">{item.quantity}</span></p>
+                            </div>
+                            <div className="flex items-center gap-3 flex-shrink-0">
+                              <span className="text-sm font-black text-neutral-900">₹{Math.round(item.price * item.quantity).toLocaleString()}</span>
+                              {['confirmed', 'processing'].includes(selectedOrder.status) && (
+                                <button onClick={() => openEditItem(selectedOrder, itemWithMeta)}
+                                  className="p-1.5 rounded-lg hover:bg-neutral-100 text-neutral-400 hover:text-neutral-900 transition-colors" title="Edit Quantity">
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-3 flex-shrink-0">
-                            <span className="text-sm font-black text-neutral-900">₹{Math.round(item.price * item.quantity).toLocaleString()}</span>
-                            {selectedOrder.status === 'confirmed' && (
-                              <button onClick={() => openEditItem(selectedOrder, item)}
-                                className="p-1.5 rounded-lg hover:bg-neutral-100 text-neutral-400 hover:text-neutral-900 transition-colors">
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                          {item.colorList?.length > 1 && (
+                            <div className="flex flex-wrap gap-1.5 mt-1.5">
+                              {item.colorList.map((c, ci) => (
+                                <span key={ci} className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-neutral-100 text-neutral-600">
+                                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: getColorHex(c.color) }} />
+                                  {c.color}: <span className="font-black text-neutral-900">{c.quantity}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       );
                     });
@@ -996,7 +1041,12 @@ const WarehouseDashboard = () => {
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <h3 className="text-lg font-black text-neutral-900">Edit Quantity</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">{editItemDialog.item?.product_name} · {editItemDialog.item?.color}</p>
+                  <p className="text-xs text-neutral-600 font-bold mt-0.5">{editItemDialog.item?.product_name || 'Product'}</p>
+                  {editItemDialog.item?.colorList?.length > 1 ? (
+                    <p className="text-[11px] text-neutral-400 mt-0.5">Assortment across {editItemDialog.item.colorList.length} colours</p>
+                  ) : (
+                    <p className="text-[11px] text-neutral-400 mt-0.5">Colour: {editItemDialog.item?.color || 'Standard'}</p>
+                  )}
                 </div>
                 <button onClick={() => setEditItemDialog({ open: false, order: null, item: null })} className="p-2 rounded-xl hover:bg-neutral-100 transition-colors">
                   <X className="w-5 h-5 text-neutral-400" />
@@ -1004,7 +1054,7 @@ const WarehouseDashboard = () => {
               </div>
               <form onSubmit={saveItemQty} className="space-y-4">
                 <div className="space-y-2">
-                  <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">Quantity</label>
+                  <label className="text-xs font-black text-neutral-700 uppercase tracking-widest">Total Units / Quantity</label>
                   <input type="number" min="0" value={editItemForm.quantity} onChange={e => setEditItemForm(p => ({ ...p, quantity: e.target.value }))} required
                     className="w-full h-12 px-4 rounded-xl border border-neutral-200 bg-white text-neutral-900 text-lg font-black focus:outline-none focus:border-neutral-900 transition-colors text-center" />
                 </div>
