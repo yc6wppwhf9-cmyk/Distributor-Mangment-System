@@ -319,7 +319,9 @@ async def download_products_excel(current_user: User = Depends(get_admin_user)):
         compartments = next((f.split(': ')[1] for f in features if 'Compartment' in f and 'Laptop' not in f), '')
         laptop = next((f.split(': ')[1] for f in features if 'Laptop' in f), '')
 
-        for color in p.get('colors', []):
+        # Products without color variants still need a row, using product-level stock
+        colors = p.get('colors') or [{"name": "", "sku": p.get('sku', ''), "stock": p.get('stock', 0)}]
+        for color in colors:
             processed_products.append({
                 "Product Name": p.get('name'),
                 "Category": p.get('category'),
