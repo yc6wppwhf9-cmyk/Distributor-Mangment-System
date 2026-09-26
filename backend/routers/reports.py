@@ -320,7 +320,12 @@ async def download_products_excel(current_user: User = Depends(get_admin_user)):
         laptop = next((f.split(': ')[1] for f in features if 'Laptop' in f), '')
 
         # Products without color variants still need a row, using product-level stock
-        colors = p.get('colors') or [{"name": "", "sku": p.get('sku', ''), "stock": p.get('stock', 0)}]
+        colors = list(p.get('colors') or [{"name": "", "sku": p.get('sku', ''), "stock": p.get('stock', 0)}])
+        # Stock synced at product level (e.g. assorted items) isn't split across colours;
+        # emit the remainder as its own row so the Stock column always sums to the product total
+        unassigned = (p.get('stock') or 0) - sum((c.get('stock') or 0) for c in colors)
+        if unassigned > 0:
+            colors.append({"name": "Unassigned", "sku": "", "stock": unassigned})
         for color in colors:
             processed_products.append({
                 "Product Name": p.get('name'),
