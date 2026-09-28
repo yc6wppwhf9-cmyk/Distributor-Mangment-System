@@ -325,7 +325,10 @@ async def download_products_excel(current_user: User = Depends(get_admin_user)):
         # emit the remainder as its own row so the Stock column always sums to the product total
         unassigned = (p.get('stock') or 0) - sum((c.get('stock') or 0) for c in colors)
         if unassigned > 0:
-            colors.append({"name": "Unassigned", "sku": "", "stock": unassigned})
+            if len(colors) == 1:
+                colors[0] = {**colors[0], "stock": (colors[0].get('stock') or 0) + unassigned}
+            else:
+                colors.append({"name": "Unassigned", "sku": "", "stock": unassigned})
         for color in colors:
             processed_products.append({
                 "Product Name": p.get('name'),

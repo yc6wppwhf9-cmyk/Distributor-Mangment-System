@@ -1071,6 +1071,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     else:
                         new_total_stock += net_main
 
+                # A single-colour product's stock is all that colour's, however the rows matched
+                # (e.g. an exact-name row plus a colour-suffixed row) — never leave it stranded at 0.
+                if len(final_colors) == 1:
+                    final_colors[0]['stock'] = new_total_stock
+
                 erp_raw = data['main_stock'] if data['has_main_stock'] else sum(data['colors'].values())
                 transit_raw = sum(transit_stock.get(p_id, {}).values())
                 updates.update({
