@@ -474,6 +474,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         name_col = get_col(['ITEM_NAME', 'ITEM NAME', 'PRODUCT NAME', 'NAME', 'MODEL', 'DESIGN', 'DESIGN GROUP', 'PARTICULARS', 'BILL ITM ALIAS'])
         id_col = get_col(['ID', 'PRODUCT ID', '_ID'])
         group_col = get_col(['NAME_OF_GROUP', 'GROUP', 'DESIGN GROUP'])
+        dept_col = get_col(['DEPARTMENT', 'DEPT'])
         color_col = get_col(['COLORS', 'COLOR', 'COLOUR', 'SHADE', 'VARIANT', 'COLOR_NAME', 'COLOR NAME'])
 
         # Data Columns
@@ -578,12 +579,14 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
         # SKU -> (product, colour name): an ERP row whose item code is already on a portal
         # colour goes straight to that product+colour, however its name is written.
+        # In-stock colours win over archived (hidden) ones if a code ended up on both.
         products_by_sku = {}
-        for p in all_products:
-            for c in (p.get('colors') or []) + (p.get('archived_colors') or []):
-                sku = str(c.get('sku') or '').strip().upper()
-                if sku and sku not in products_by_sku:
-                    products_by_sku[sku] = (p, " ".join(str(c.get('name', '')).strip().upper().split()) or None)
+        for field in ('colors', 'archived_colors'):
+            for p in all_products:
+                for c in p.get(field) or []:
+                    sku = str(c.get('sku') or '').strip().upper()
+                    if sku and sku not in products_by_sku:
+                        products_by_sku[sku] = (p, " ".join(str(c.get('name', '')).strip().upper().split()) or None)
 
         # Multi-word colour codes ("MUD BRWN") read as two separate codes ("BRWN" + "YLW")
         # in suffix matching; collapse them to their single-token alias ("MUDBRWN") first.
@@ -602,6 +605,21 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             return "+".join(str(COLOR_MAP.get(p, p)).upper() for p in parts if p)
 
         VARIANT_MARKERS = ['DM', 'SM', 'FM', 'PM', 'REL', 'GT', 'PLN', 'PRNT', 'VMM', 'ECOMM', 'INSTITUTIONAL']
+
+        # Bag type of an ERP row (from DEPARTMENT, else the item name) vs a portal product's category
+        KIND_BY_CATEGORY = {'backpacks': 'backpack', 'accessories': 'accessory', 'travelling-bag': 'travel'}
+        KIND_WORDS = [('accessory', r'TIFFIN|LUNCH|POUCH|COLLECTION|SHOPPING|HAND ?BAG|FILE BAG|SLING'),
+                      ('travel', r'TRAVELL?ING|TREKKING|DUFFL?EL?|DUFFLE|TROLLEY'),
+                      ('backpack', r'SCHOOL|COLLEGE|LAPTOP|BACKPACK|DAYPACK')]
+
+        def bag_kind(dept, name):
+            for text in (dept, name):
+                text = str(text or '').upper()
+                if not text or text == 'NAN': continue
+                for kind, pattern in KIND_WORDS:
+                    if re.search(r'\b(?:' + pattern + r')\b', text):
+                        return kind
+            return None
 
         def strip_code_label(name):
             # Labels earlier syncs added to colour names: "(INV30847)", "(DM)", "(REL GT)"
@@ -667,11 +685,21 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     logging.info(f"Forward Fill: Row {idx} (Stock={row.get(stock_col)}) assigned to previous product.")
                     targets = last_targets
 
+            row_kind = bag_kind(row.get(dept_col) if dept_col else None, raw_name)
+
             raw_sku = str(row.get(sku_col) or '').strip().upper() if sku_col else ''
             if raw_sku == 'NAN': raw_sku = ''
             if not targets and raw_sku in products_by_sku:
-                targets.append(products_by_sku[raw_sku])
-                logging.info(f"SKU Match: '{raw_sku}' -> Product: '{targets[0][0].get('name')}', Color: '{targets[0][1]}'")
+                sku_prod = products_by_sku[raw_sku][0]
+                # A code learned from an earlier wrong name match (a Tiffin row on a School-bag
+                # product, a Combo row on the non-combo one) is ignored so the row can re-match.
+                kind_clash = row_kind and KIND_BY_CATEGORY.get(sku_prod.get('category'), row_kind) != row_kind
+                combo_clash = 'COMBO' in raw_name.upper().split() and 'COMBO' not in str(sku_prod.get('name', '')).upper().split()
+                if kind_clash or combo_clash:
+                    logging.info(f"Ignoring SKU '{raw_sku}' on '{sku_prod.get('name')}' for '{raw_name}' (bag type/combo mismatch)")
+                else:
+                    targets.append(products_by_sku[raw_sku])
+                    logging.info(f"SKU Match: '{raw_sku}' -> Product: '{targets[0][0].get('name')}', Color: '{targets[0][1]}'")
 
             # Find Targets (only if we didn't fill forward)
             if not targets:
@@ -685,8 +713,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     # Helper to check if name exists
                     def check_name(n):
-                        if n in products_by_name: return products_by_name[n]
-                        return None
+                        p = products_by_name.get(n)
+                        # A loose (non-exact) name match must not cross bag types: a Tiffin or Pouch
+                        # row may not land in a School-bag "Assorted" product just by family name.
+                        if p is not None and n != val and row_kind and p.get('category') in KIND_BY_CATEGORY \
+                                and KIND_BY_CATEGORY[p['category']] != row_kind:
+                            return None
+                        return p
 
                     # 1. Exact Match
                     if check_name(val):
@@ -727,7 +760,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         # aware matching) handle those instead.
                         trailing_has_color = False
                         if no_category_val:
-                            tokens = no_category_val.split()
+                            tokens = collapse_codes(no_category_val).split()  # "N GRN" -> "NGRN"
                             if tokens and tokens[-1] in COLOR_MAP:
                                 trailing_has_color = True
                             else:
@@ -768,6 +801,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                         def advanced_check_name(b):
                             if check_name(b): return products_by_name[b]
+                            # Combo rows belong to the family's Combo product ("DRIFT 001 SCHOOL BAG
+                            # COMBO" -> "PRIORITY DRIFT COMBO ASSORTED"), not the plain Assorted one.
+                            if re.search(r'\bCOMBO\b', b):
+                                fam = re.match(r'^(.*?)(?:\s*\d{3,}.*|\s+COMBO\b.*)$', b).group(1).strip()
+                                fam_no_pref = re.sub(r'^(PRIORITY|LEVEL NXT|TRAWORLD)\s+', '', fam)
+                                for cand in dict.fromkeys([f"{fam} COMBO ASSORTED", f"{fam_no_pref} COMBO ASSORTED", f"PRIORITY {fam_no_pref} COMBO ASSORTED"]):
+                                    if check_name(cand): return products_by_name[cand]
                             no_pref = b
                             for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
                                 if b.startswith(prefix):
