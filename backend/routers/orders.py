@@ -1245,7 +1245,10 @@ async def apply_invoice_sync(
     update_fields: dict = {
         "items": new_items_list,
         "total_amount": round(total_amount),
-        "invoice_synced_at": now_iso
+        # Setting this takes the order out of transit in the ERP stock sync: the invoice
+        # means the ERP closing stock now reflects these quantities itself.
+        "invoice_synced_at": now_iso,
+        "is_punched": True
     }
     if payload.invoice_no:
         update_fields["invoice_no"] = payload.invoice_no
