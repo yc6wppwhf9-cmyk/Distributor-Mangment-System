@@ -550,7 +550,8 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 logging.error(f"Failed to send low stock alert (Resend): {e}")
 
         # 1. Fetch All Products
-        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "erp_stock": 1}).to_list(length=None)
+        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "archived_colors": 1, "erp_stock": 1,
+                                                 "category": 1, "sub_category": 1, "discount_percentage": 1, "description": 1}).to_list(length=None)
         products_by_id = {p['id']: p for p in all_products}
         products_by_name = {}
         products_by_group = {}
@@ -579,7 +580,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         # colour goes straight to that product+colour, however its name is written.
         products_by_sku = {}
         for p in all_products:
-            for c in p.get('colors') or []:
+            for c in (p.get('colors') or []) + (p.get('archived_colors') or []):
                 sku = str(c.get('sku') or '').strip().upper()
                 if sku and sku not in products_by_sku:
                     products_by_sku[sku] = (p, " ".join(str(c.get('name', '')).strip().upper().split()) or None)
@@ -1088,7 +1089,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 unique_colors_dict = {}  # color_key -> Color Object
 
                 # 1. Initialize from existing colors (Zero default)
-                for c in target_product.get('colors', []):
+                # Archived (sold-out, hidden) colours come back in too, so fresh stock revives
+                # them with their SKU and images rather than creating a bare new colour.
+                for c in (target_product.get('colors') or []) + (target_product.get('archived_colors') or []):
                     c_name = " ".join(str(c.get('name', '')).strip().upper().split())
                     if not c_name: continue
                     key = color_key(c_name)
@@ -1165,10 +1168,19 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     if c_obj is not None and not str(c_obj.get('sku') or '').strip():
                         c_obj['sku'] = sku
 
+                # Hide sold-out colours from the portal: move them to archived_colors (kept with
+                # their SKU and images for when stock returns). Only when every unit is on a colour —
+                # if some stock came without a colour, the colours are still needed to sell it.
+                archived_colors = []
+                if final_colors and sum(c.get('stock', 0) for c in final_colors) == new_total_stock:
+                    archived_colors = [c for c in final_colors if c.get('stock', 0) <= 0]
+                    final_colors = [c for c in final_colors if c.get('stock', 0) > 0]
+
                 erp_raw = data['main_stock'] if data['has_main_stock'] else sum(data['colors'].values())
                 transit_raw = sum(transit_stock.get(p_id, {}).values())
                 updates.update({
                     "colors": final_colors,
+                    "archived_colors": archived_colors,
                     "stock": new_total_stock,
                     "erp_stock": erp_raw,
                     "transit_qty": transit_raw,
@@ -1215,8 +1227,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             logging.info(f"'Match Exact Stock' Mode: Setting {len(untouched_ids)} products missing from Excel to 0 stock.")
             for p_id in untouched_ids:
                 p_obj = products_by_id[p_id]
+                # Not in the ERP file at all: every colour is sold out, so all are archived.
                 reset_colors = []
-                for c in p_obj.get('colors', []):
+                for c in (p_obj.get('colors') or []) + (p_obj.get('archived_colors') or []):
                     c_reset = c.copy()
                     c_reset['stock'] = 0
                     reset_colors.append(c_reset)
@@ -1225,7 +1238,8 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     {"id": p_id},
                     {"$set": {
                         "stock": 0,
-                        "colors": reset_colors,
+                        "colors": [],
+                        "archived_colors": reset_colors,
                         "availability": "Out of Stock",
                         "last_stock_sync": datetime.now(timezone.utc).isoformat()
                     }}
