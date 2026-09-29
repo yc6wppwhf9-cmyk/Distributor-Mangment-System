@@ -1110,6 +1110,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 # Colours with a SKU go first, so a SKU-less duplicate merges into its SKU'd twin.
                 existing = (target_product.get('colors') or []) + (target_product.get('archived_colors') or [])
                 existing = sorted(existing, key=lambda c: not str(c.get('sku') or '').strip())
+                # Names already clean are kept as they are; labelled ones must not take them over
+                reserved = {" ".join(str(c.get('name', '')).strip().upper().split()) for c in existing}
+                reserved = {n for n in reserved if n and strip_code_label(n) == n}
                 for c in existing:
                     c_name = " ".join(str(c.get('name', '')).strip().upper().split())
                     if not c_name: continue
@@ -1122,9 +1125,16 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     new_c = c.copy()
                     # Earlier syncs labelled some colours with their item code ("NAVY BLUE (INV30847)");
                     # the code belongs in the SKU field only, so drop it from the name.
-                    new_c['name'] = strip_code_label(c_name)
-                    if any(c2['name'] == new_c['name'] for c2 in final_colors):
-                        new_c['name'] = c_name
+                    clean = strip_code_label(c_name)
+                    if clean != c_name:
+                        # Two items of one colour need distinct names (orders and invoices go by
+                        # colour name): number the extra ones — "BLACK+ARCTIC BLUE 2", "… 3".
+                        taken = reserved | {c2['name'] for c2 in final_colors}
+                        name, n = clean, 2
+                        while name in taken:
+                            name = f"{clean} {n}"
+                            n += 1
+                        new_c['name'] = name
                     new_c['stock'] = 0
                     add_color(new_c)
 
