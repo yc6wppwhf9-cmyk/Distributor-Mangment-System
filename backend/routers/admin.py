@@ -551,7 +551,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 logging.error(f"Failed to send low stock alert (Resend): {e}")
 
         # 1. Fetch All Products
-        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "archived_colors": 1, "erp_stock": 1,
+        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "archived_colors": 1, "erp_stock": 1, "sku": 1,
                                                  "category": 1, "sub_category": 1, "discount_percentage": 1, "description": 1}).to_list(length=None)
         products_by_id = {p['id']: p for p in all_products}
         products_by_name = {}
@@ -631,6 +631,20 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             if m and all(" ".join(part.split()) in KNOWN_COLOURS for part in re.split(r'[+\-/,&]', m.group(1)) if part.strip()):
                 return m.group(1)
             return name
+
+        def trailing_colour(raw):
+            # "Priority Daisy 022 Shopping Bag PRNT FD-LPNK" -> "FUTURE DUSK+LIGHT PINK"; None if no colour
+            tokens = collapse_codes(" ".join(str(raw).upper().replace('-', ' ').split())).split()
+            found = []
+            while tokens:
+                two = " ".join(tokens[-2:])
+                if len(tokens) >= 2 and two in _COMMON_COLORS:
+                    found.insert(0, two); tokens = tokens[:-2]
+                elif tokens[-1] in COLOR_MAP or tokens[-1] in _COMMON_COLORS:
+                    found.insert(0, str(COLOR_MAP.get(tokens[-1], tokens[-1])).upper()); tokens = tokens[:-1]
+                else:
+                    break
+            return "+".join(found) or None
 
         def strip_code_label(name):
             # Labels earlier syncs added to colour names: "(INV30847)", "(DM)", "(REL GT)"
@@ -1114,6 +1128,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     target_color_val = "+".join(mapped_parts)
                 elif name_extracted_color:
                     target_color_val = name_extracted_color
+                elif raw_sku and not (target_product.get('colors') or target_product.get('archived_colors')):
+                    # A product with no colours yet, matched by its exact name: take the colour
+                    # from the end of the ERP name ("... Collection Bag NBL") so the stock and
+                    # the item code land on a real colour.
+                    target_color_val = trailing_colour(raw_name)
 
                 qty = 0
                 if stock_col and pd.notnull(row.get(stock_col)):
@@ -1234,9 +1253,12 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 if len(final_colors) == 1:
                     final_colors[0]['stock'] = new_total_stock
 
-                # Stock that came without a colour on a single-colour product: that colour's SKU
+                # Stock that came without a colour on a single-colour product: that colour's SKU;
+                # on a product with no colours at all, the product's own SKU.
                 if data.get('main_sku') and len(final_colors) == 1 and not str(final_colors[0].get('sku') or '').strip():
                     final_colors[0]['sku'] = data['main_sku']
+                elif data.get('main_sku') and not final_colors and not str(target_product.get('sku') or '').strip():
+                    updates['sku'] = data['main_sku']
 
                 # Hide sold-out colours from the portal: move them to archived_colors (kept with
                 # their SKU and images for when stock returns). Only when every unit is on a colour —
