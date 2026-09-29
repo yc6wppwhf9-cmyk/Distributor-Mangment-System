@@ -601,6 +601,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             parts = [" ".join(p.split()) for p in re.split(r'[+\-/,&]', str(name).upper())]
             return "+".join(str(COLOR_MAP.get(p, p)).upper() for p in parts if p)
 
+        VARIANT_MARKERS = ['DM', 'SM', 'FM', 'PM', 'REL', 'GT', 'PLN', 'PRNT', 'VMM', 'ECOMM', 'INSTITUTIONAL']
+
+        def variant_label(raw):
+            # "Priority Flite 002 Daypack DM DGRN-CRM" -> "DM": tells two ERP items of one colour apart
+            tokens = str(raw).upper().replace('-', ' ').split()
+            return " ".join(t for t in tokens if t in VARIANT_MARKERS)
+
         bulk_ops = []
         updated_count = 0
         not_found = []
@@ -1035,7 +1042,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             for target_product, name_extracted_color in unique_rows_targets.values():
                 p_id = target_product['id']
                 if p_id not in aggregated_updates:
-                    aggregated_updates[p_id] = {'product': target_product, 'colors': {}, 'main_stock': 0, 'has_main_stock': False, 'mrp': None, 'skus': {}}
+                    aggregated_updates[p_id] = {'product': target_product, 'colors': {}, 'main_stock': 0, 'has_main_stock': False, 'mrp': None}
 
                 # Extract Price if available
                 if price_col and pd.notnull(row.get(price_col)):
@@ -1066,13 +1073,15 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     except Exception as e:
                         logging.warning(f"Stock Parse Failed: '{row.get(name_col)}' val='{val_str}' error={e}")
 
-                if raw_sku:
-                    aggregated_updates[p_id]['skus'].setdefault(target_color_val or '', raw_sku)
-
                 if target_color_val:
-                    current_qty = aggregated_updates[p_id]['colors'].get(target_color_val, 0)
-                    aggregated_updates[p_id]['colors'][target_color_val] = current_qty + qty
+                    # One entry per (colour, ERP item code): the same colour can be two ERP items
+                    # (e.g. a normal and a "DM" version), each its own portal colour.
+                    entry = aggregated_updates[p_id]['colors'].setdefault(
+                        (target_color_val, raw_sku), {'qty': 0, 'variant': variant_label(raw_name) or raw_sku})
+                    entry['qty'] += qty
                 else:
+                    if raw_sku:
+                        aggregated_updates[p_id].setdefault('main_sku', raw_sku)
                     aggregated_updates[p_id]['main_stock'] += qty
                     aggregated_updates[p_id]['has_main_stock'] = True
 
@@ -1083,63 +1092,69 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
             # --- Replacement & Deduplication Strategy (STOCK ONLY) ---
             if stock_col:
-                # Keyed by colour *meaning* (color_key), not spelling: the portal's hand-made
-                # "DGRN+CREAM" and the sync's "DARK GREEN+CREAM" are one colour. Existing
-                # duplicates are merged into the entry carrying a SKU (the hand-made one).
-                unique_colors_dict = {}  # color_key -> Color Object
+                # One portal colour per ERP item code (SKU). Colours are compared by meaning
+                # (color_key), not spelling, so the portal's hand-made "DGRN+CREAM" and the ERP's
+                # "DARK GREEN+CREAM" are one colour — unless they carry different SKUs, in which
+                # case they are different ERP items (e.g. normal vs "DM") and both are kept.
+                final_colors = []
+                by_sku, by_key = {}, {}
 
-                # 1. Initialize from existing colors (Zero default)
-                # Archived (sold-out, hidden) colours come back in too, so fresh stock revives
-                # them with their SKU and images rather than creating a bare new colour.
-                for c in (target_product.get('colors') or []) + (target_product.get('archived_colors') or []):
+                def add_color(c):
+                    final_colors.append(c)
+                    by_key.setdefault(color_key(c['name']), []).append(c)
+                    sku = str(c.get('sku') or '').strip().upper()
+                    if sku: by_sku[sku] = c
+
+                # 1. Initialize from existing colors (Zero default). Archived (sold-out, hidden)
+                # colours come back in too, so fresh stock revives them with their SKU and images.
+                # Colours with a SKU go first, so a SKU-less duplicate merges into its SKU'd twin.
+                existing = (target_product.get('colors') or []) + (target_product.get('archived_colors') or [])
+                existing = sorted(existing, key=lambda c: not str(c.get('sku') or '').strip())
+                for c in existing:
                     c_name = " ".join(str(c.get('name', '')).strip().upper().split())
                     if not c_name: continue
-                    key = color_key(c_name)
+                    sku = str(c.get('sku') or '').strip().upper()
+                    twin = by_sku.get(sku) if sku else next(iter(by_key.get(color_key(c_name), [])), None)
+                    if twin is not None:
+                        twin['images'] = list(dict.fromkeys((twin.get('images') or []) + (c.get('images') or [])))
+                        logging.info(f"Merged duplicate colour '{c_name}' into '{twin['name']}' on '{target_product.get('name')}'")
+                        continue
+                    new_c = c.copy()
+                    new_c['name'] = c_name
+                    new_c['stock'] = 0
+                    add_color(new_c)
 
-                    if key not in unique_colors_dict:
-                        new_c = c.copy()
-                        new_c['name'] = c_name
-                        new_c['stock'] = 0
-                        unique_colors_dict[key] = new_c
-                    else:
-                        kept = unique_colors_dict[key]
-                        images = list(dict.fromkeys((kept.get('images') or []) + (c.get('images') or [])))
-                        if str(c.get('sku') or '').strip() and not str(kept.get('sku') or '').strip():
-                            kept.update({k: v for k, v in c.items() if k not in ('stock', 'images')})
-                            kept['name'] = c_name
-                        kept['images'] = images
-                        logging.info(f"Merged duplicate colour '{c_name}' into '{kept['name']}' on '{target_product.get('name')}'")
-
-                # 2. Apply Excel Updates — rows naming the same colour differently add up
-                excel_by_key = {}
-                for color_name, qty in data['colors'].items():
+                # 2. Apply Excel Updates
+                for (color_name, sku), entry in data['colors'].items():
                     key = color_key(color_name)
-                    name, total = excel_by_key.get(key, (color_name, 0))
-                    excel_by_key[key] = (name, total + qty)
+                    c_obj = by_sku.get(sku) if sku else None
+                    if c_obj is None:
+                        same = by_key.get(key, [])
+                        # A same-colour entry that isn't already another ERP item's
+                        free = [c for c in same if not str(c.get('sku') or '').strip() or not sku]
+                        c_obj = free[0] if free else None
+                        if c_obj is not None and sku:
+                            c_obj['sku'] = sku
+                            by_sku[sku] = c_obj
+                    if c_obj is None:
+                        name = color_name if not by_key.get(key) else f"{color_name} ({entry['variant']})"
+                        c_obj = {"name": name, "stock": 0, "hex": get_color_hex(color_name), "images": []}
+                        if sku: c_obj['sku'] = sku
+                        add_color(c_obj)
+                    c_obj['stock'] = c_obj.get('stock', 0) + entry['qty']
+                    if c_obj.get('hex') in ['#000000', '#94A3B8', None]:
+                        c_obj['hex'] = get_color_hex(color_name)
 
-                transit_by_key = {}
+                # Orders still in transit come off the colour they were placed on
                 for t_name, t_val in transit_stock.get(p_id, {}).items():
-                    transit_by_key[color_key(t_name)] = transit_by_key.get(color_key(t_name), 0) + t_val
-
-                for key, (color_name, qty) in excel_by_key.items():
-                    # Same colour only: a substring test would let a pending "BLACK" order
-                    # also eat into "RED+BLACK", "DARK GREEN+BLACK", etc.
-                    net_qty = max(0, qty - transit_by_key.get(key, 0))
-
-                    if key in unique_colors_dict:
-                        unique_colors_dict[key]['stock'] = net_qty
-                        if unique_colors_dict[key].get('hex') in ['#000000', '#94A3B8', None]:
-                            unique_colors_dict[key]['hex'] = get_color_hex(color_name)
-                    else:
-                        unique_colors_dict[key] = {
-                            "name": color_name,
-                            "stock": net_qty,
-                            "hex": get_color_hex(color_name),
-                            "images": []
-                        }
+                    target = next((c for c in final_colors if c['name'] == t_name), None)
+                    if target is None:
+                        same = by_key.get(color_key(t_name), [])
+                        target = same[0] if len(same) == 1 else None
+                    if target is not None:
+                        target['stock'] = max(0, target['stock'] - t_val)
 
                 # Final calculation of total stock
-                final_colors = list(unique_colors_dict.values())
                 new_total_stock = sum(c.get('stock', 0) for c in final_colors)
 
                 if data['has_main_stock']:
@@ -1162,11 +1177,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 if len(final_colors) == 1:
                     final_colors[0]['stock'] = new_total_stock
 
-                # Fill in blank colour SKUs from the ERP item code (never overwrite one set by hand).
-                for color_name, sku in data['skus'].items():
-                    c_obj = unique_colors_dict.get(color_key(color_name)) if color_name else (final_colors[0] if len(final_colors) == 1 else None)
-                    if c_obj is not None and not str(c_obj.get('sku') or '').strip():
-                        c_obj['sku'] = sku
+                # Stock that came without a colour on a single-colour product: that colour's SKU
+                if data.get('main_sku') and len(final_colors) == 1 and not str(final_colors[0].get('sku') or '').strip():
+                    final_colors[0]['sku'] = data['main_sku']
 
                 # Hide sold-out colours from the portal: move them to archived_colors (kept with
                 # their SKU and images for when stock returns). Only when every unit is on a colour —
@@ -1176,7 +1189,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     archived_colors = [c for c in final_colors if c.get('stock', 0) <= 0]
                     final_colors = [c for c in final_colors if c.get('stock', 0) > 0]
 
-                erp_raw = data['main_stock'] if data['has_main_stock'] else sum(data['colors'].values())
+                erp_raw = data['main_stock'] if data['has_main_stock'] else sum(e['qty'] for e in data['colors'].values())
                 transit_raw = sum(transit_stock.get(p_id, {}).values())
                 updates.update({
                     "colors": final_colors,
