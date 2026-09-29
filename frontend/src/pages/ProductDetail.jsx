@@ -659,9 +659,6 @@ const ProductDetail = () => {
                     <div key={i} className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900">
                       <div className="w-2 h-2 rounded-full border border-white/20 flex-shrink-0" style={{ background: getColorBackground(c.name, c.hex || c.code) }} />
                       <span className="text-[10px] font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">{formatColorName(c.name)}</span>
-                      {c.stock !== undefined && (
-                        <span className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500">· {c.stock}</span>
-                      )}
                     </div>
                   ))}
                 </div>
@@ -885,7 +882,7 @@ const ProductDetail = () => {
                   return (
                     <div
                       key={i}
-                      title={`${formatColorName(c.name)}${c.stock !== undefined ? ` - ${c.stock} in stock` : ''}`}
+                      title={`${formatColorName(c.name)}${isOutOfStock ? ' - out of stock' : ''}`}
                       className={`relative flex-shrink-0 w-8 h-8 rounded-xl border-2 border-neutral-200 dark:border-neutral-700 ${isOutOfStock ? 'opacity-30 grayscale' : 'opacity-90'}`}
                       style={{ background: getColorBackground(c.name, c.code || c.hex) }}
                     >
