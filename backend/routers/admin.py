@@ -480,6 +480,22 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         stock_col = get_col(['CLOSING QTY', 'CLOSING_QTY', 'CLOSING Q', 'CLOSING', 'STOCK', 'QTY', 'QUANTITY', 'CURRENT STOCK', 'BALANCE', 'CLOSING BALANCE', 'NET QTY', 'NET QUANTITY'])
         price_col = get_col(['PRICE', 'RATE', 'MRP', 'NEW PRICE', 'UNIT PRICE'])
 
+        # ERP item code (e.g. "INV31686") — one per product+colour, stored as the colour's SKU.
+        # The ERP export often has no header for it, so fall back to sniffing for INV codes.
+        def looks_like_codes(c, pattern):
+            vals = df[c].dropna().astype(str).str.strip()
+            return bool(len(vals)) and vals.str.match(pattern, case=False).mean() > 0.5
+
+        sku_col = get_col(['ITEM CODE', 'ITEM_CODE', 'ITEMCODE', 'SKU', 'CODE', 'ITEM ALIAS', 'ALIAS'])
+        if sku_col and not looks_like_codes(sku_col, r'^[A-Z]+\d+$'):
+            sku_col = None  # e.g. a numeric HSN "CODE" column, not an item code
+        if not sku_col:
+            for c in df.columns:
+                if c in (name_col, id_col, stock_col, price_col): continue
+                if looks_like_codes(c, r'^INV\d+$'):
+                    sku_col = c
+                    break
+
         if not (name_col or id_col):
             raise Exception("Excel must have a 'Product Name' or 'ID' column.")
 
@@ -559,25 +575,47 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 if group_key not in products_by_group: products_by_group[group_key] = []
                 products_by_group[group_key].append(p)
 
+        # SKU -> (product, colour name): an ERP row whose item code is already on a portal
+        # colour goes straight to that product+colour, however its name is written.
+        products_by_sku = {}
+        for p in all_products:
+            for c in p.get('colors') or []:
+                sku = str(c.get('sku') or '').strip().upper()
+                if sku and sku not in products_by_sku:
+                    products_by_sku[sku] = (p, " ".join(str(c.get('name', '')).strip().upper().split()) or None)
+
+        # Multi-word colour codes ("MUD BRWN") read as two separate codes ("BRWN" + "YLW")
+        # in suffix matching; collapse them to their single-token alias ("MUDBRWN") first.
+        multi_word_codes = sorted([k for k in COLOR_MAP if ' ' in k and k.replace(' ', '') in COLOR_MAP], key=len, reverse=True)
+
+        def collapse_codes(s):
+            for k in multi_word_codes:
+                s = re.sub(r'\b' + k + r'\b', k.replace(' ', ''), s)
+            return s
+
         bulk_ops = []
         updated_count = 0
         not_found = []
         low_stock_items = []
 
-        # 1.5 Fetch Transit Stock — orders in processing/confirmed are not yet in ERP.
-        # `is_punched` is meant to flip True once an order is confirmed/shipped in the
-        # portal, but in practice nobody updates order status here, so it never flips.
-        # Without a cutoff, every order ever placed would be treated as "still pending
-        # in ERP" forever, and its quantity would be subtracted from every future stock
-        # sync on top of all earlier syncs — an unbounded, ever-growing under-count.
-        # Instead, only treat an order as still-pending-in-ERP for a short window after
-        # it was placed (matching real fulfillment turnaround); after that, assume ERP
-        # has caught up on its own even though the portal was never told so explicitly.
+        # 1.5 Fetch Transit Stock — an order's quantity is "in transit" from the moment it is
+        # placed until its ERP invoice is uploaded and applied (invoice_synced_at set): until
+        # then the ERP closing stock still includes it, so it is subtracted here.
+        # (`is_punched` isn't used: confirming an order sets it long before any invoice exists.)
+        # Orders placed before invoice-based tracking went live never get an invoice uploaded,
+        # so they keep the old rule — in transit only for a short window after placement.
+        # TRANSIT_MAX_DAYS is a safety net for an order whose invoice is never uploaded.
+        now_utc = datetime.now(timezone.utc)
         TRANSIT_WINDOW_DAYS = int(os.environ.get('TRANSIT_STOCK_WINDOW_DAYS', '2'))
-        transit_cutoff = (datetime.now(timezone.utc) - timedelta(days=TRANSIT_WINDOW_DAYS)).isoformat()
+        TRANSIT_MAX_DAYS = int(os.environ.get('TRANSIT_MAX_DAYS', '30'))
+        tracking_since = os.environ.get('TRANSIT_TRACKING_SINCE', '2026-09-29T00:00:00+00:00')
+        transit_cutoff = max(
+            min(tracking_since, (now_utc - timedelta(days=TRANSIT_WINDOW_DAYS)).isoformat()),
+            (now_utc - timedelta(days=TRANSIT_MAX_DAYS)).isoformat()
+        )
         transit_orders = await db.orders.find({
-            "status": {"$in": ["processing", "confirmed"]},
-            "is_punched": {"$ne": True},  # Only deduct orders NOT yet marked as punched/in-ERP
+            "status": {"$in": ["processing", "confirmed", "shipped"]},
+            "invoice_synced_at": None,  # matches missing or null
             "created_at": {"$gte": transit_cutoff}
         }).to_list(None)
 
@@ -613,6 +651,12 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 if stock_col and pd.notnull(row.get(stock_col)):
                     logging.info(f"Forward Fill: Row {idx} (Stock={row.get(stock_col)}) assigned to previous product.")
                     targets = last_targets
+
+            raw_sku = str(row.get(sku_col) or '').strip().upper() if sku_col else ''
+            if raw_sku == 'NAN': raw_sku = ''
+            if not targets and raw_sku in products_by_sku:
+                targets.append(products_by_sku[raw_sku])
+                logging.info(f"SKU Match: '{raw_sku}' -> Product: '{targets[0][0].get('name')}', Color: '{targets[0][1]}'")
 
             # Find Targets (only if we didn't fill forward)
             if not targets:
@@ -776,7 +820,8 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         variant_stripped_val = re.sub(r'\bSTYLE BAZAAR\b|\bLEVELNXT\b|\bDM READY\b', '', variant_stripped_val)
                         variant_stripped_val = " ".join(variant_stripped_val.split())
 
-                        candidates = list(dict.fromkeys([val, no_prefix_val, dm_stripped_val, variant_stripped_val, no_category_val]))
+                        candidates = [val, no_prefix_val, dm_stripped_val, variant_stripped_val, no_category_val]
+                        candidates = list(dict.fromkeys([collapse_codes(c) for c in candidates] + candidates))
 
                         for candidate in candidates:
                             color_found = False
@@ -982,7 +1027,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             for target_product, name_extracted_color in unique_rows_targets.values():
                 p_id = target_product['id']
                 if p_id not in aggregated_updates:
-                    aggregated_updates[p_id] = {'product': target_product, 'colors': {}, 'main_stock': 0, 'has_main_stock': False, 'mrp': None}
+                    aggregated_updates[p_id] = {'product': target_product, 'colors': {}, 'main_stock': 0, 'has_main_stock': False, 'mrp': None, 'skus': {}}
 
                 # Extract Price if available
                 if price_col and pd.notnull(row.get(price_col)):
@@ -1012,6 +1057,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             qty = int(float(clean_val_str))
                     except Exception as e:
                         logging.warning(f"Stock Parse Failed: '{row.get(name_col)}' val='{val_str}' error={e}")
+
+                if raw_sku:
+                    aggregated_updates[p_id]['skus'].setdefault(target_color_val or '', raw_sku)
 
                 if target_color_val:
                     current_qty = aggregated_updates[p_id]['colors'].get(target_color_val, 0)
@@ -1045,10 +1093,10 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                 # 2. Apply Excel Updates
                 for color_name, qty in data['colors'].items():
-                    t_qty = 0
-                    for t_name, t_val in transit_stock.get(p_id, {}).items():
-                        if t_name.upper() in color_name.upper() or color_name.upper() in t_name.upper():
-                            t_qty += t_val
+                    # Exact colour match only: a substring test would let a pending "BLACK" order
+                    # also eat into "RED+BLACK", "DARK GREEN+BLACK", etc.
+                    t_qty = sum(t_val for t_name, t_val in transit_stock.get(p_id, {}).items()
+                                if t_name.upper() == color_name.upper())
 
                     net_qty = max(0, qty - t_qty)
 
@@ -1087,6 +1135,12 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 # (e.g. an exact-name row plus a colour-suffixed row) — never leave it stranded at 0.
                 if len(final_colors) == 1:
                     final_colors[0]['stock'] = new_total_stock
+
+                # Fill in blank colour SKUs from the ERP item code (never overwrite one set by hand).
+                for color_name, sku in data['skus'].items():
+                    c_obj = unique_colors_dict.get(color_name) if color_name else (final_colors[0] if len(final_colors) == 1 else None)
+                    if c_obj is not None and not str(c_obj.get('sku') or '').strip():
+                        c_obj['sku'] = sku
 
                 erp_raw = data['main_stock'] if data['has_main_stock'] else sum(data['colors'].values())
                 transit_raw = sum(transit_stock.get(p_id, {}).values())
