@@ -603,6 +603,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
         VARIANT_MARKERS = ['DM', 'SM', 'FM', 'PM', 'REL', 'GT', 'PLN', 'PRNT', 'VMM', 'ECOMM', 'INSTITUTIONAL']
 
+        def strip_code_label(name):
+            return re.sub(r'\s*\(INV\d+\)\s*$', '', name, flags=re.IGNORECASE)
+
         def variant_label(raw):
             # "Priority Flite 002 Daypack DM DGRN-CRM" -> "DM": tells two ERP items of one colour apart
             tokens = str(raw).upper().replace('-', ' ').split()
@@ -1077,7 +1080,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     # One entry per (colour, ERP item code): the same colour can be two ERP items
                     # (e.g. a normal and a "DM" version), each its own portal colour.
                     entry = aggregated_updates[p_id]['colors'].setdefault(
-                        (target_color_val, raw_sku), {'qty': 0, 'variant': variant_label(raw_name) or raw_sku})
+                        (target_color_val, raw_sku), {'qty': 0, 'variant': variant_label(raw_name)})
                     entry['qty'] += qty
                 else:
                     if raw_sku:
@@ -1120,7 +1123,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         logging.info(f"Merged duplicate colour '{c_name}' into '{twin['name']}' on '{target_product.get('name')}'")
                         continue
                     new_c = c.copy()
-                    new_c['name'] = c_name
+                    # Earlier syncs labelled some colours with their item code ("NAVY BLUE (INV30847)");
+                    # the code belongs in the SKU field only, so drop it from the name.
+                    new_c['name'] = strip_code_label(c_name)
+                    if any(c2['name'] == new_c['name'] for c2 in final_colors):
+                        new_c['name'] = c_name
                     new_c['stock'] = 0
                     add_color(new_c)
 
@@ -1137,7 +1144,14 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             c_obj['sku'] = sku
                             by_sku[sku] = c_obj
                     if c_obj is None:
-                        name = color_name if not by_key.get(key) else f"{color_name} ({entry['variant']})"
+                        name = color_name
+                        if by_key.get(key) and entry['variant']:
+                            name = f"{color_name} ({entry['variant']})"  # e.g. "DARK GREEN+CREAM (DM)"
+                        taken = {c['name'] for c in final_colors}
+                        n = 2
+                        while name in taken:
+                            name = f"{color_name} {n}"
+                            n += 1
                         c_obj = {"name": name, "stock": 0, "hex": get_color_hex(color_name), "images": []}
                         if sku: c_obj['sku'] = sku
                         add_color(c_obj)
@@ -1147,6 +1161,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                 # Orders still in transit come off the colour they were placed on
                 for t_name, t_val in transit_stock.get(p_id, {}).items():
+                    t_name = strip_code_label(t_name)
                     target = next((c for c in final_colors if c['name'] == t_name), None)
                     if target is None:
                         same = by_key.get(color_key(t_name), [])
