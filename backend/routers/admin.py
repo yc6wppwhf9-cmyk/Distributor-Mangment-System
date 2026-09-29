@@ -593,6 +593,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 s = re.sub(r'\b' + k + r'\b', k.replace(' ', ''), s)
             return s
 
+        def color_key(name):
+            # Canonical colour identity: split "DGRN-CREAM" / "DGRN+CREAM" / "DGRN/CREAM" into
+            # parts, expand codes to full names — "DGRN+CREAM" and "DARK GREEN+CREAM" share a key.
+            # Order is kept: "LVD+LPNK" and "LPNK+LVD" are different bags.
+            parts = [" ".join(p.split()) for p in re.split(r'[+\-/,&]', str(name).upper())]
+            return "+".join(str(COLOR_MAP.get(p, p)).upper() for p in parts if p)
+
         bulk_ops = []
         updated_count = 0
         not_found = []
@@ -1075,37 +1082,53 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
             # --- Replacement & Deduplication Strategy (STOCK ONLY) ---
             if stock_col:
-                unique_colors_dict = {}  # Name -> Color Object
+                # Keyed by colour *meaning* (color_key), not spelling: the portal's hand-made
+                # "DGRN+CREAM" and the sync's "DARK GREEN+CREAM" are one colour. Existing
+                # duplicates are merged into the entry carrying a SKU (the hand-made one).
+                unique_colors_dict = {}  # color_key -> Color Object
 
                 # 1. Initialize from existing colors (Zero default)
                 for c in target_product.get('colors', []):
                     c_name = " ".join(str(c.get('name', '')).strip().upper().split())
                     if not c_name: continue
+                    key = color_key(c_name)
 
-                    if c_name not in unique_colors_dict:
+                    if key not in unique_colors_dict:
                         new_c = c.copy()
                         new_c['name'] = c_name
                         new_c['stock'] = 0
-                        unique_colors_dict[c_name] = new_c
+                        unique_colors_dict[key] = new_c
                     else:
-                        if c.get('images'):
-                            unique_colors_dict[c_name]['images'] = list(set((unique_colors_dict[c_name].get('images', []) or []) + c.get('images', [])))
+                        kept = unique_colors_dict[key]
+                        images = list(dict.fromkeys((kept.get('images') or []) + (c.get('images') or [])))
+                        if str(c.get('sku') or '').strip() and not str(kept.get('sku') or '').strip():
+                            kept.update({k: v for k, v in c.items() if k not in ('stock', 'images')})
+                            kept['name'] = c_name
+                        kept['images'] = images
+                        logging.info(f"Merged duplicate colour '{c_name}' into '{kept['name']}' on '{target_product.get('name')}'")
 
-                # 2. Apply Excel Updates
+                # 2. Apply Excel Updates — rows naming the same colour differently add up
+                excel_by_key = {}
                 for color_name, qty in data['colors'].items():
-                    # Exact colour match only: a substring test would let a pending "BLACK" order
+                    key = color_key(color_name)
+                    name, total = excel_by_key.get(key, (color_name, 0))
+                    excel_by_key[key] = (name, total + qty)
+
+                transit_by_key = {}
+                for t_name, t_val in transit_stock.get(p_id, {}).items():
+                    transit_by_key[color_key(t_name)] = transit_by_key.get(color_key(t_name), 0) + t_val
+
+                for key, (color_name, qty) in excel_by_key.items():
+                    # Same colour only: a substring test would let a pending "BLACK" order
                     # also eat into "RED+BLACK", "DARK GREEN+BLACK", etc.
-                    t_qty = sum(t_val for t_name, t_val in transit_stock.get(p_id, {}).items()
-                                if t_name.upper() == color_name.upper())
+                    net_qty = max(0, qty - transit_by_key.get(key, 0))
 
-                    net_qty = max(0, qty - t_qty)
-
-                    if color_name in unique_colors_dict:
-                        unique_colors_dict[color_name]['stock'] = net_qty
-                        if unique_colors_dict[color_name].get('hex') in ['#000000', '#94A3B8', None]:
-                            unique_colors_dict[color_name]['hex'] = get_color_hex(color_name)
+                    if key in unique_colors_dict:
+                        unique_colors_dict[key]['stock'] = net_qty
+                        if unique_colors_dict[key].get('hex') in ['#000000', '#94A3B8', None]:
+                            unique_colors_dict[key]['hex'] = get_color_hex(color_name)
                     else:
-                        unique_colors_dict[color_name] = {
+                        unique_colors_dict[key] = {
                             "name": color_name,
                             "stock": net_qty,
                             "hex": get_color_hex(color_name),
@@ -1138,7 +1161,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                 # Fill in blank colour SKUs from the ERP item code (never overwrite one set by hand).
                 for color_name, sku in data['skus'].items():
-                    c_obj = unique_colors_dict.get(color_name) if color_name else (final_colors[0] if len(final_colors) == 1 else None)
+                    c_obj = unique_colors_dict.get(color_key(color_name)) if color_name else (final_colors[0] if len(final_colors) == 1 else None)
                     if c_obj is not None and not str(c_obj.get('sku') or '').strip():
                         c_obj['sku'] = sku
 
