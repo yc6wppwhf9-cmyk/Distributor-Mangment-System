@@ -216,8 +216,17 @@ def parse_invoice_excel(file_bytes: bytes) -> Dict[str, Any]:
         df = pd.read_csv(io.BytesIO(file_bytes))
 
     cols = {str(c).strip().lower(): c for c in df.columns}
-    
-    desc_col = next((cols[k] for k in cols if any(x in k for x in ['description', 'particulars', 'item', 'product', 'model'])), None)
+
+    # ERP item code (INV...): a "code"/"sku"/"alias" column, else any column mostly holding INV codes
+    code_col = next((cols[k] for k in cols if any(x in k for x in ['code', 'sku', 'alias']) and 'hsn' not in k), None)
+    if code_col is None:
+        for c in df.columns:
+            vals = df[c].dropna().astype(str).str.strip()
+            if len(vals) and vals.str.match(r'^INV\d+$', case=False).mean() > 0.5:
+                code_col = c
+                break
+
+    desc_col = next((cols[k] for k in cols if cols[k] != code_col and any(x in k for x in ['description', 'particulars', 'item', 'product', 'model'])), None)
     qty_col = next((cols[k] for k in cols if any(x in k for x in ['qty', 'quantity', 'units', 'billed qty'])), None)
     rate_col = next((cols[k] for k in cols if any(x in k for x in ['rate', 'price', 'unit price', 'mrp'])), None)
     amount_col = next((cols[k] for k in cols if any(x in k for x in ['amount', 'total', 'net amount', 'taxable'])), None)
@@ -248,7 +257,7 @@ def parse_invoice_excel(file_bytes: bytes) -> Dict[str, Any]:
             color = str(row[color_col]).strip() if (color_col and pd.notna(row.get(color_col))) else (extract_color_from_text(desc) or 'Standard')
             
             items.append({
-                "code": "",
+                "code": str(row[code_col]).strip() if (code_col is not None and pd.notna(row.get(code_col))) else "",
                 "description": desc,
                 "hsn": str(row.get(hsn_col, '')) if hsn_col and pd.notna(row.get(hsn_col)) else '',
                 "quantity": qty,
@@ -294,6 +303,20 @@ def match_invoice_items(
     comparison = []
     matched_order_indices = set()
 
+    def norm(s):
+        return " ".join(str(s or "").strip().upper().split())
+
+    # ERP item code (INV...) -> (product, colour name), from the SKUs stored on product colours
+    sku_map = {}
+    for prod in db_products:
+        for c in prod.get("colors") or []:
+            sku = norm(c.get("sku"))
+            if sku and sku not in sku_map:
+                sku_map[sku] = (prod, c.get("name") or "")
+
+    # Exact INV-code lines claim their order items before any fuzzy matching runs
+    parsed_items = sorted(parsed_items, key=lambda i: norm(i.get("code")) not in sku_map)
+
     for inv_item in parsed_items:
         inv_desc = inv_item["description"]
         inv_tokens = inv_item["tokens"]
@@ -302,7 +325,52 @@ def match_invoice_items(
         inv_rate = inv_item["rate"]
         inv_amount = inv_item["amount"]
 
-        # Find best matching order item
+        # 1. Exact INV code match: the code pins down the product AND colour.
+        sku_hit = sku_map.get(norm(inv_item.get("code")))
+        if sku_hit:
+            sku_prod, sku_color = sku_hit
+            idx = next((i for i, o in enumerate(order_items)
+                        if i not in matched_order_indices
+                        and o.get("product_id") == sku_prod.get("id")
+                        and norm(o.get("color")) == norm(sku_color)), None)
+            if idx is not None:
+                matched_order_indices.add(idx)
+                o_item = order_items[idx]
+                o_qty = o_item.get("quantity", 0)
+                comparison.append({
+                    "status": "matched",
+                    "product_id": o_item.get("product_id"),
+                    "product_name": o_item.get("product_name") or sku_prod.get("name") or inv_desc,
+                    "color": o_item.get("color") or sku_color,
+                    "order_qty": o_qty,
+                    "invoice_qty": inv_qty,
+                    "diff": inv_qty - o_qty,
+                    "price": o_item.get("price", inv_rate),
+                    "invoice_rate": inv_rate,
+                    "invoice_amount": inv_amount,
+                    "invoice_code": inv_item.get("code", ""),
+                    "invoice_desc": inv_desc,
+                    "order_item_index": idx
+                })
+            else:
+                comparison.append({
+                    "status": "new_from_catalog",
+                    "product_id": sku_prod.get("id"),
+                    "product_name": sku_prod.get("name"),
+                    "color": sku_color.title() if sku_color else inv_color,
+                    "order_qty": 0,
+                    "invoice_qty": inv_qty,
+                    "diff": inv_qty,
+                    "price": sku_prod.get("price", inv_rate),
+                    "invoice_rate": inv_rate,
+                    "invoice_amount": inv_amount,
+                    "invoice_code": inv_item.get("code", ""),
+                    "invoice_desc": inv_desc,
+                    "order_item_index": None
+                })
+            continue
+
+        # 2. Fallback: find best matching order item by name/colour/design-number similarity
         best_match_idx = None
         best_score = 0
 
