@@ -604,12 +604,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
         VARIANT_MARKERS = ['DM', 'SM', 'FM', 'PM', 'REL', 'GT', 'PLN', 'PRNT', 'VMM', 'ECOMM', 'INSTITUTIONAL']
 
         def strip_code_label(name):
-            return re.sub(r'\s*\(INV\d+\)\s*$', '', name, flags=re.IGNORECASE)
-
-        def variant_label(raw):
-            # "Priority Flite 002 Daypack DM DGRN-CRM" -> "DM": tells two ERP items of one colour apart
-            tokens = str(raw).upper().replace('-', ' ').split()
-            return " ".join(t for t in tokens if t in VARIANT_MARKERS)
+            # Labels earlier syncs added to colour names: "(INV30847)", "(DM)", "(REL GT)"
+            markers = '|'.join(VARIANT_MARKERS)
+            return re.sub(r'\s*\((?:INV\d+|(?:' + markers + r')(?:\s+(?:' + markers + r'))*)\)\s*$', '', name, flags=re.IGNORECASE)
 
         bulk_ops = []
         updated_count = 0
@@ -1080,7 +1077,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     # One entry per (colour, ERP item code): the same colour can be two ERP items
                     # (e.g. a normal and a "DM" version), each its own portal colour.
                     entry = aggregated_updates[p_id]['colors'].setdefault(
-                        (target_color_val, raw_sku), {'qty': 0, 'variant': variant_label(raw_name)})
+                        (target_color_val, raw_sku), {'qty': 0})
                     entry['qty'] += qty
                 else:
                     if raw_sku:
@@ -1144,9 +1141,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             c_obj['sku'] = sku
                             by_sku[sku] = c_obj
                     if c_obj is None:
-                        name = color_name
-                        if by_key.get(key) and entry['variant']:
-                            name = f"{color_name} ({entry['variant']})"  # e.g. "DARK GREEN+CREAM (DM)"
+                        name = color_name  # the item code (SKU) is what tells same-colour items apart
                         taken = {c['name'] for c in final_colors}
                         n = 2
                         while name in taken:
