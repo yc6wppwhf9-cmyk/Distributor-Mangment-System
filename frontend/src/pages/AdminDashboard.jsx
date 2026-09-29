@@ -2634,13 +2634,14 @@ const AdminDashboard = () => {
 
                   <div className="space-y-4">
                     <div className="flex justify-between items-center px-1">
-                      <Label className="text-xs font-black text-neutral-400 dark:text-neutral-500 uppercase tracking-widest">COLOR OPTIONS</Label>
+                      <Label className="text-xs font-black text-neutral-400 dark:text-neutral-500 uppercase tracking-widest">COLOR OPTIONS{productForm.colors.length > 0 && ` (${productForm.colors.length})`}</Label>
                       <Button type="button" onClick={() => setProductForm({ ...productForm, colors: [...productForm.colors, { name: '', hex: '#000000', sku: '' }] })} variant="outline" className="h-7 text-[10px] font-black rounded-full px-3 dark:text-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800">ADD COLOR</Button>
                     </div>
-                    <div className="space-y-3 max-h-[120px] overflow-y-auto pr-2 custom-scrollbar">
+                    <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
                       {productForm.colors.map((c, idx) => (
-                        <div key={idx} className="flex gap-2 items-center bg-neutral-50 dark:bg-neutral-900 p-2 rounded-xl">
-                          <div className="w-8 h-8 rounded-lg shadow-inner border border-white/30" style={{ background: getColorBackground(c.name, c.hex) }} />
+                        <div key={idx} className="bg-neutral-50 dark:bg-neutral-900 p-2 rounded-xl space-y-2">
+                        <div className="flex gap-2 items-center">
+                          <div className="w-8 h-8 shrink-0 rounded-lg shadow-inner border border-white/30" style={{ background: getColorBackground(c.name, c.hex) }} />
                           <input type="color" value={c.hex} onChange={e => {
                             const newColors = [...productForm.colors];
                             newColors[idx].hex = e.target.value;
@@ -2658,13 +2659,17 @@ const AdminDashboard = () => {
                             }
 
                             setProductForm({ ...productForm, colors: newColors });
-                          }} className="h-9 rounded-lg border-none shadow-sm text-xs flex-1 dark:bg-neutral-800 dark:text-neutral-100" />
-                          <Input placeholder="SKU" value={c.sku} onChange={e => {
+                          }} title={c.name} className="h-9 min-w-0 rounded-lg border-none shadow-sm text-xs flex-1 dark:bg-neutral-800 dark:text-neutral-100" />
+                          <button type="button" onClick={() => setProductForm({ ...productForm, colors: productForm.colors.filter((_, i) => i !== idx) })} className="p-1.5 shrink-0 text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                        </div>
+                        <div className="flex gap-2 items-center pl-[72px]">
+                          <Input placeholder="SKU (e.g. INV31686)" value={c.sku || ''} onChange={e => {
                             const newColors = [...productForm.colors];
                             newColors[idx].sku = e.target.value;
                             setProductForm({ ...productForm, colors: newColors });
-                          }} className="h-9 rounded-lg border-none shadow-sm text-xs w-20 dark:bg-neutral-800 dark:text-neutral-100" />
-                          <button type="button" onClick={() => setProductForm({ ...productForm, colors: productForm.colors.filter((_, i) => i !== idx) })} className="p-1.5 text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                          }} className="h-8 min-w-0 rounded-lg border-none shadow-sm text-xs flex-1 dark:bg-neutral-800 dark:text-neutral-100" />
+                          <span className="shrink-0 text-[10px] font-black text-neutral-400 uppercase tracking-wider">Stock {c.stock ?? 0}</span>
+                        </div>
                         </div>
                       ))}
                       {productForm.colors.length === 0 && <p className="text-[10px] text-neutral-400 italic text-center py-4">No color variants added yet.</p>}
