@@ -781,23 +781,21 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         for candidate in candidates:
                             color_found = False
                             # A. Standard Colors (Suffix)
+                            # Try the two-colour reading first (e.g. "... LVD LPNK" -> LAVENDER+LIGHT PINK):
+                            # the loose fallbacks in advanced_check_name will happily match a base that
+                            # still ends in a colour code, which would drop the first colour. A single-
+                            # colour reading only wins first when the base is an exact catalog name.
                             for c_name in sorted(_COMMON_COLORS, key=len, reverse=True):
                                 if candidate.endswith(f" {c_name}"):
                                     base = candidate[:-len(c_name)].strip()
-                                    matched_prod = advanced_check_name(base)
-                                    if matched_prod:
-                                        c_final = str(COLOR_MAP.get(c_name, c_name)).upper()
-                                        targets.append((matched_prod, c_final))
-                                        color_found = True
-                                        logging.info(f"Color Suffix Match (Std): '{candidate}' -> Product: '{base}', Color: '{c_final}'")
-                                        break
-                                    else:
+                                    c_last = str(COLOR_MAP.get(c_name, c_name)).upper()
+                                    if not check_name(base):
                                         for c_name2 in sorted(_COMMON_COLORS, key=len, reverse=True):
                                             if base.endswith(f" {c_name2}"):
                                                 base2 = base[:-len(c_name2)].strip()
                                                 matched_prod2 = advanced_check_name(base2)
                                                 if matched_prod2:
-                                                    c_final = f"{COLOR_MAP.get(c_name2, c_name2).upper()}+{COLOR_MAP.get(c_name, c_name).upper()}"
+                                                    c_final = f"{COLOR_MAP.get(c_name2, c_name2).upper()}+{c_last}"
                                                     targets.append((matched_prod2, c_final))
                                                     color_found = True
                                                     logging.info(f"Dual-Color Suffix Match: '{candidate}' -> Product: '{base2}', Colors: '{c_final}'")
@@ -808,17 +806,26 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                             base2 = " ".join(base_parts[:-1]).strip()
                                             matched_prod2 = advanced_check_name(base2)
                                             if matched_prod2:
-                                                c_final = f"{COLOR_MAP.get(base_parts[-1], base_parts[-1])}+{COLOR_MAP.get(c_name, c_name)}".upper()
+                                                c_final = f"{str(COLOR_MAP.get(base_parts[-1], base_parts[-1])).upper()}+{c_last}"
                                                 targets.append((matched_prod2, c_final))
                                                 color_found = True
                                                 logging.info(f"Dual-Color (Code+Std) Match: '{candidate}' -> Product: '{base2}', Colors: '{c_final}'")
                                                 break
+                                    matched_prod = advanced_check_name(base)
+                                    if matched_prod:
+                                        targets.append((matched_prod, c_last))
+                                        color_found = True
+                                        logging.info(f"Color Suffix Match (Std): '{candidate}' -> Product: '{base}', Color: '{c_last}'")
+                                        break
                             if color_found: break
 
                             # B. Color Codes (Suffix)
                             if not color_found:
                                 parts = candidate.split()
-                                for strip_count in [1, 2]:
+                                # Prefer two colour codes (e.g. "BLK TBL") over one, unless stripping just
+                                # the last code already gives an exact catalog name — see A. above.
+                                strip_order = [1, 2] if len(parts) > 1 and check_name(" ".join(parts[:-1])) else [2, 1]
+                                for strip_count in strip_order:
                                     if len(parts) > strip_count:
                                         suffix_tokens = parts[-strip_count:]
                                         base = " ".join(parts[:-strip_count]).strip()
