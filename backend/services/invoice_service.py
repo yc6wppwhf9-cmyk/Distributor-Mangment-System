@@ -329,10 +329,15 @@ def match_invoice_items(
         sku_hit = sku_map.get(norm(inv_item.get("code")))
         if sku_hit:
             sku_prod, sku_color = sku_hit
+            code = norm(inv_item.get("code"))
+            # Order lines record their colour's item code; older ones only the colour name
             idx = next((i for i, o in enumerate(order_items)
-                        if i not in matched_order_indices
-                        and o.get("product_id") == sku_prod.get("id")
-                        and norm(o.get("color")) == norm(sku_color)), None)
+                        if i not in matched_order_indices and norm(o.get("sku")) == code), None)
+            if idx is None:
+                idx = next((i for i, o in enumerate(order_items)
+                            if i not in matched_order_indices and not o.get("sku")
+                            and o.get("product_id") == sku_prod.get("id")
+                            and norm(o.get("color")) == norm(sku_color)), None)
             if idx is not None:
                 matched_order_indices.add(idx)
                 o_item = order_items[idx]
@@ -342,6 +347,7 @@ def match_invoice_items(
                     "product_id": o_item.get("product_id"),
                     "product_name": o_item.get("product_name") or sku_prod.get("name") or inv_desc,
                     "color": o_item.get("color") or sku_color,
+                    "sku": inv_item.get("code", ""),
                     "order_qty": o_qty,
                     "invoice_qty": inv_qty,
                     "diff": inv_qty - o_qty,
@@ -358,6 +364,7 @@ def match_invoice_items(
                     "product_id": sku_prod.get("id"),
                     "product_name": sku_prod.get("name"),
                     "color": sku_color.title() if sku_color else inv_color,
+                    "sku": inv_item.get("code", ""),
                     "order_qty": 0,
                     "invoice_qty": inv_qty,
                     "diff": inv_qty,
@@ -413,6 +420,7 @@ def match_invoice_items(
                 "product_id": o_item.get("product_id"),
                 "product_name": o_item.get("product_name") or inv_desc,
                 "color": o_item.get("color") or inv_color,
+                "sku": o_item.get("sku", ""),
                 "order_qty": o_qty,
                 "invoice_qty": inv_qty,
                 "diff": inv_qty - o_qty,
@@ -481,6 +489,7 @@ def match_invoice_items(
                 "product_id": o_item.get("product_id"),
                 "product_name": o_item.get("product_name", "Unknown Product"),
                 "color": o_item.get("color", "Standard"),
+                "sku": o_item.get("sku", ""),
                 "order_qty": o_item.get("quantity", 0),
                 "invoice_qty": 0,
                 "diff": -o_item.get("quantity", 0),

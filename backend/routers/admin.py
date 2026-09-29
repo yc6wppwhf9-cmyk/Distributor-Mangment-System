@@ -621,6 +621,17 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         return kind
             return None
 
+        KNOWN_COLOURS = {str(v).upper() for v in COLOR_MAP.values()} | set(COLOR_MAP) | set(_COMMON_COLORS)
+
+        def strip_colour_label(name):
+            # Drop "(INV…)"/"(DM)" labels and the " 2"/" 3" numbers earlier syncs added to
+            # same-colour items — the number only when what's left is made of known colours.
+            name = strip_code_label(name)
+            m = re.match(r'^(.*\S) (\d{1,2})$', name)
+            if m and all(" ".join(part.split()) in KNOWN_COLOURS for part in re.split(r'[+\-/,&]', m.group(1)) if part.strip()):
+                return m.group(1)
+            return name
+
         def strip_code_label(name):
             # Labels earlier syncs added to colour names: "(INV30847)", "(DM)", "(REL GT)"
             markers = '|'.join(VARIANT_MARKERS)
@@ -658,8 +669,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 pid = item.get('product_id')
                 if not pid: continue
                 color = " ".join(str(item.get('color', 'Standard')).strip().upper().split())
+                t_key = (color, str(item.get('sku') or '').strip().upper())
                 if pid not in transit_stock: transit_stock[pid] = {}
-                transit_stock[pid][color] = transit_stock[pid].get(color, 0) + item.get('quantity', 0)
+                transit_stock[pid][t_key] = transit_stock[pid].get(t_key, 0) + item.get('quantity', 0)
 
         # 2. Process Rows & Aggregate Data
         aggregated_updates = {}
@@ -1150,9 +1162,6 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 # Colours with a SKU go first, so a SKU-less duplicate merges into its SKU'd twin.
                 existing = (target_product.get('colors') or []) + (target_product.get('archived_colors') or [])
                 existing = sorted(existing, key=lambda c: not str(c.get('sku') or '').strip())
-                # Names already clean are kept as they are; labelled ones must not take them over
-                reserved = {" ".join(str(c.get('name', '')).strip().upper().split()) for c in existing}
-                reserved = {n for n in reserved if n and strip_code_label(n) == n}
                 for c in existing:
                     c_name = " ".join(str(c.get('name', '')).strip().upper().split())
                     if not c_name: continue
@@ -1163,18 +1172,9 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         logging.info(f"Merged duplicate colour '{c_name}' into '{twin['name']}' on '{target_product.get('name')}'")
                         continue
                     new_c = c.copy()
-                    # Earlier syncs labelled some colours with their item code ("NAVY BLUE (INV30847)");
-                    # the code belongs in the SKU field only, so drop it from the name.
-                    clean = strip_code_label(c_name)
-                    if clean != c_name:
-                        # Two items of one colour need distinct names (orders and invoices go by
-                        # colour name): number the extra ones — "BLACK+ARCTIC BLUE 2", "… 3".
-                        taken = reserved | {c2['name'] for c2 in final_colors}
-                        name, n = clean, 2
-                        while name in taken:
-                            name = f"{clean} {n}"
-                            n += 1
-                        new_c['name'] = name
+                    # Earlier syncs labelled or numbered same-colour items ("NAVY BLUE (INV30847)",
+                    # "BLACK 2"). Each item's code (SKU) keeps them apart, so names stay plain.
+                    new_c['name'] = strip_colour_label(c_name) if sku else c_name
                     new_c['stock'] = 0
                     add_color(new_c)
 
@@ -1191,13 +1191,8 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             c_obj['sku'] = sku
                             by_sku[sku] = c_obj
                     if c_obj is None:
-                        name = color_name  # the item code (SKU) is what tells same-colour items apart
-                        taken = {c['name'] for c in final_colors}
-                        n = 2
-                        while name in taken:
-                            name = f"{color_name} {n}"
-                            n += 1
-                        c_obj = {"name": name, "stock": 0, "hex": get_color_hex(color_name), "images": []}
+                        # Plain colour name even if another item has it: the SKU tells them apart
+                        c_obj = {"name": color_name, "stock": 0, "hex": get_color_hex(color_name), "images": []}
                         if sku: c_obj['sku'] = sku
                         add_color(c_obj)
                     c_obj['stock'] = c_obj.get('stock', 0) + entry['qty']
@@ -1205,9 +1200,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         c_obj['hex'] = get_color_hex(color_name)
 
                 # Orders still in transit come off the colour they were placed on
-                for t_name, t_val in transit_stock.get(p_id, {}).items():
-                    t_name = strip_code_label(t_name)
-                    target = next((c for c in final_colors if c['name'] == t_name), None)
+                for (t_name, t_sku), t_val in transit_stock.get(p_id, {}).items():
+                    t_name = strip_colour_label(t_name)
+                    target = by_sku.get(t_sku) if t_sku else None
+                    if target is None:
+                        target = next((c for c in final_colors if c['name'] == t_name), None)
                     if target is None:
                         same = by_key.get(color_key(t_name), [])
                         target = same[0] if len(same) == 1 else None

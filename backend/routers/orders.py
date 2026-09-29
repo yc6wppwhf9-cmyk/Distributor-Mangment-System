@@ -22,6 +22,21 @@ from ..interakt_service import interakt_service
 router = APIRouter()
 
 
+async def ensure_remarks_list(order_id):
+    """Orders are created with item_edit_remarks = null, and $push onto null fails — turn it
+    into an empty list before the first remark is added."""
+    await db.orders.update_one({"id": order_id, "item_edit_remarks": None}, {"$set": {"item_edit_remarks": []}})
+
+
+def color_filter(sku, name):
+    """Array filter selecting one product colour: by its ERP item code (SKU) when known, since
+    two colours may share a name (e.g. a combo bag and a tiffin, both BLACK+ARCTIC BLUE);
+    else by name, case-insensitively."""
+    if sku:
+        return {"elem.sku": sku}
+    return {"elem.name": {"$regex": f"^{re.escape(str(name or ''))}$", "$options": "i"}}
+
+
 def get_moq_for_product(product: dict) -> int:
     moq = None
     p_moq = product.get('moq')
@@ -424,7 +439,7 @@ async def create_order(
                             "colors.$[elem].stock": -qty_to_take
                         }
                     },
-                    array_filters=[{"elem.name": col['name']}]
+                    array_filters=[color_filter(col.get('sku'), col['name'])]
                 )
 
                 if result.modified_count == 0:
@@ -436,6 +451,7 @@ async def create_order(
                     "product_id": item.product_id,
                     "quantity": qty_to_take,
                     "color": col['name'],
+                    "sku": col.get('sku') or '',
                     "price": item.price
                 })
 
@@ -779,7 +795,7 @@ async def update_order_status(
                         "colors.$[elem].stock": item['quantity']
                     }
                 },
-                array_filters=[{"elem.name": item['color']}]
+                array_filters=[color_filter(item.get('sku'), item['color'])]
             )
 
     # Send status update notifications to distributor (non-blocking)
@@ -955,25 +971,31 @@ async def update_order_item_qty(
     # Case A: Detailed color breakdown provided
     if color_breakdown and isinstance(color_breakdown, dict):
         old_qty = sum(i.get('quantity', 0) for i in matching_items)
+        # Keys are a colour's ERP item code (SKU) when it has one — two colours can share a
+        # name — else its name.
+        product_doc = await db.products.find_one({"id": product_id}, {"_id": 0, "colors": 1}) or {}
         for col_name, target_qty in color_breakdown.items():
             t_qty = max(0, int(target_qty))
-            m_item = next((i for i in matching_items if (i.get('color') or '').strip().lower() == str(col_name).strip().lower()), None)
+            m_item = next((i for i in matching_items if i.get('sku') and i.get('sku') == str(col_name)), None) \
+                or next((i for i in matching_items if not i.get('sku') and (i.get('color') or '').strip().lower() == str(col_name).strip().lower()), None)
             if m_item:
                 old_c = m_item.get('quantity', 0)
                 c_diff = t_qty - old_c
                 m_item['quantity'] = t_qty
-                color_diffs[m_item.get('color') or col_name] = c_diff
+                color_diffs[(m_item.get('color') or col_name, m_item.get('sku'))] = c_diff
             else:
+                p_col = next((c for c in product_doc.get('colors') or [] if c.get('sku') and c.get('sku') == str(col_name)), None)
                 new_item = {
                     "product_id": product_id,
-                    "color": col_name,
+                    "color": p_col['name'] if p_col else col_name,
+                    "sku": p_col['sku'] if p_col else '',
                     "quantity": t_qty,
                     "price": matching_items[0].get('price', 0),
                     "product_name": matching_items[0].get('product_name')
                 }
                 items.append(new_item)
                 matching_items.append(new_item)
-                color_diffs[col_name] = t_qty
+                color_diffs[(new_item['color'], new_item['sku'])] = t_qty
         new_qty = sum(i.get('quantity', 0) for i in matching_items)
         diff = new_qty - old_qty
         updated = True
@@ -982,12 +1004,12 @@ async def update_order_item_qty(
     elif color and color.strip().lower() not in ["all", "total", "standard", ""]:
         for item in matching_items:
             item_color = (item.get('color') or '').strip().lower()
-            if item_color == color.strip().lower():
+            if (item.get('sku') and item.get('sku') == color.strip()) or item_color == color.strip().lower():
                 old_qty = item.get('quantity', 0)
                 target_q = max(0, int(quantity if quantity is not None else old_qty))
                 diff = target_q - old_qty
                 item['quantity'] = target_q
-                color_diffs[item.get('color') or color] = diff
+                color_diffs[(item.get('color') or color, item.get('sku'))] = diff
                 new_qty = target_q
                 updated = True
                 break
@@ -1003,7 +1025,7 @@ async def update_order_item_qty(
         if n_items == 1:
             matching_items[0]['quantity'] = target_q
             c_name = matching_items[0].get('color')
-            color_diffs[c_name] = diff
+            color_diffs[(c_name, matching_items[0].get('sku'))] = diff
         else:
             base_q = target_q // n_items
             rem_q = target_q % n_items
@@ -1012,7 +1034,7 @@ async def update_order_item_qty(
                 c_diff = new_c_qty - m_item.get('quantity', 0)
                 m_item['quantity'] = new_c_qty
                 c_name = m_item.get('color')
-                color_diffs[c_name] = c_diff
+                color_diffs[(c_name, m_item.get('sku'))] = c_diff
 
         updated = True
 
@@ -1039,6 +1061,7 @@ async def update_order_item_qty(
     if push_payload:
         mongo_update["$push"] = push_payload  # type: ignore
 
+    await ensure_remarks_list(order_id)
     await db.orders.update_one({"id": order_id}, mongo_update)
 
     # Adjust live stock in products collection safely
@@ -1049,15 +1072,13 @@ async def update_order_item_qty(
                     {"id": product_id},
                     {"$inc": {"stock": -diff}}
                 )
-            for c_name, c_diff in color_diffs.items():
-                if c_name and c_diff != 0 and c_name.lower() != 'standard':
+            for (c_name, c_sku), c_diff in color_diffs.items():
+                if c_diff != 0 and (c_sku or (c_name and c_name.lower() != 'standard')):
                     try:
                         await db.products.update_one(
-                            {
-                                "id": product_id,
-                                "colors.name": {"$regex": f"^{re.escape(c_name)}$", "$options": "i"}
-                            },
-                            {"$inc": {"colors.$.stock": -c_diff}}
+                            {"id": product_id},
+                            {"$inc": {"colors.$[elem].stock": -c_diff}},
+                            array_filters=[color_filter(c_sku, c_name)]
                         )
                     except Exception as col_err:
                         logging.warning(f"Could not update color stock for {product_id} color {c_name}: {col_err}")
@@ -1187,10 +1208,16 @@ async def apply_invoice_sync(
     old_items = order.get("items", []) or []
     
     # Calculate stock adjustments by comparing (product_id, color)
-    old_qty_map = {}
+    # Lines are keyed by (product, ERP item code) when the colour has one — two colours can
+    # share a name — else by (product, colour name).
+    def line_key(p_id, color, sku):
+        return (p_id, sku) if sku else (p_id, (color or "Standard").strip().title())
+
+    old_qty_map, key_color = {}, {}
     for it in old_items:
-        key = (it.get("product_id"), (it.get("color") or "Standard").strip().title())
+        key = line_key(it.get("product_id"), it.get("color"), it.get("sku"))
         old_qty_map[key] = old_qty_map.get(key, 0) + int(it.get("quantity", 0))
+        key_color[key] = (it.get("color") or "Standard").strip().title()
 
     new_items_list = []
     new_qty_map = {}
@@ -1204,25 +1231,31 @@ async def apply_invoice_sync(
         c_name = (it.color or "Standard").strip().title()
         price = float(it.price or 0.0)
         
+        sku = (it.sku or "").strip()
         new_items_list.append({
             "product_id": p_id,
             "product_name": it.product_name or "Product",
             "color": c_name,
+            "sku": sku,
             "quantity": qty,
             "price": price
         })
-        key = (p_id, c_name)
+        key = line_key(p_id, c_name, sku)
+        key_color[key] = c_name
         new_qty_map[key] = new_qty_map.get(key, 0) + qty
         total_amount += qty * price
 
     # Compute diffs for stock updates safely
     all_keys = set(old_qty_map.keys()).union(set(new_qty_map.keys()))
     if order.get("status") not in ["cancelled", "delivered"]:
-        for (p_id, c_name) in all_keys:
+        for key in all_keys:
+            p_id, ident = key
             if not p_id or p_id.startswith("custom_"):
                 continue
-            o_q = old_qty_map.get((p_id, c_name), 0)
-            n_q = new_qty_map.get((p_id, c_name), 0)
+            c_name = key_color.get(key, ident)
+            c_sku = ident if ident != c_name else None
+            o_q = old_qty_map.get(key, 0)
+            n_q = new_qty_map.get(key, 0)
             diff = n_q - o_q
             if diff != 0:
                 try:
@@ -1230,13 +1263,11 @@ async def apply_invoice_sync(
                         {"id": p_id},
                         {"$inc": {"stock": -diff}}
                     )
-                    if c_name and c_name.lower() != "standard":
+                    if c_sku or (c_name and c_name.lower() != "standard"):
                         await db.products.update_one(
-                            {
-                                "id": p_id,
-                                "colors.name": {"$regex": f"^{re.escape(c_name)}$", "$options": "i"}
-                            },
-                            {"$inc": {"colors.$.stock": -diff}}
+                            {"id": p_id},
+                            {"$inc": {"colors.$[elem].stock": -diff}},
+                            array_filters=[color_filter(c_sku, c_name)]
                         )
                 except Exception as stock_err:
                     logging.warning(f"Stock sync warning for {p_id} ({c_name}): {stock_err}")
@@ -1274,6 +1305,7 @@ async def apply_invoice_sync(
         "type": "invoice_sync"
     }
 
+    await ensure_remarks_list(order_id)
     await db.orders.update_one(
         {"id": order_id},
         {
@@ -1333,7 +1365,7 @@ async def cancel_order(order_id: str, current_user: User = Depends(get_current_u
                     "colors.$[elem].stock": item['quantity']
                 }
             },
-            array_filters=[{"elem.name": item['color']}]
+            array_filters=[color_filter(item.get('sku'), item['color'])]
         )
 
     await db.orders.update_one({"id": order_id}, {"$set": {"status": "cancelled"}})

@@ -342,8 +342,9 @@ const WarehouseDashboard = () => {
   const openEditItem = (order, item) => { 
     const colorsMap = {};
     if (item.colorList && item.colorList.length > 0) {
+      // Keyed by the colour's ERP item code when it has one: two colours can share a name
       item.colorList.forEach(c => {
-        colorsMap[c.color] = c.quantity;
+        colorsMap[c.sku || c.color] = c.quantity;
       });
     } else if (item.color) {
       colorsMap[item.color] = item.quantity;
@@ -449,6 +450,7 @@ const WarehouseDashboard = () => {
           product_id: i.product_id,
           product_name: i.product_name,
           color: i.color || 'Standard',
+          sku: i.sku || undefined,
           quantity: Number(i.apply_qty !== undefined ? i.apply_qty : i.invoice_qty),
           price: Number(i.price || i.invoice_rate || 0)
         })),
@@ -1070,6 +1072,7 @@ const WarehouseDashboard = () => {
                       aggregated[pid].quantity += item.quantity;
                       aggregated[pid].colorList.push({
                         color: item.color || 'Standard',
+                        sku: item.sku || '',
                         quantity: item.quantity
                       });
                     });
@@ -1289,11 +1292,15 @@ const WarehouseDashboard = () => {
                   <div className="bg-neutral-50 rounded-2xl p-4 space-y-2 border border-neutral-100">
                     <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400 mb-1">Color Breakdown</p>
                     <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                      {Object.entries(editItemForm.colorBreakdown).map(([colorName, qty]) => (
+                      {Object.entries(editItemForm.colorBreakdown).map(([colorName, qty]) => {
+                        const line = editItemDialog.item?.colorList?.find(c => (c.sku || c.color) === colorName);
+                        const label = line?.color || colorName;
+                        return (
                         <div key={colorName} className="flex items-center justify-between gap-3 bg-white px-3 py-2 rounded-xl border border-neutral-200">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: getColorHex(colorName) }} />
-                            <span className="text-xs font-bold text-neutral-800 truncate">{colorName}</span>
+                            <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: getColorHex(label) }} />
+                            <span className="text-xs font-bold text-neutral-800 truncate">{label}</span>
+                            {line?.sku && <span className="text-[10px] font-bold text-neutral-400 flex-shrink-0">{line.sku}</span>}
                           </div>
                           <input
                             type="number"
@@ -1315,7 +1322,8 @@ const WarehouseDashboard = () => {
                             className="w-20 h-8 px-2 rounded-lg border border-neutral-200 text-xs font-black text-center focus:outline-none focus:border-neutral-900"
                           />
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

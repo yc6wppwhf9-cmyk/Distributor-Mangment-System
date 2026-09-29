@@ -655,7 +655,9 @@ const ProductDetail = () => {
               <div className="space-y-1.5">
                 <p className="text-[10px] font-black uppercase tracking-[0.2em] text-neutral-400">Available Colors</p>
                 <div className="flex flex-wrap gap-1.5">
-                  {product.colors.filter(c => !(c.stock !== undefined && c.stock <= 0)).map((c, i) => (
+                  {/* Same-name colours (different ERP items) are shown once */}
+                  {product.colors.filter(c => !(c.stock !== undefined && c.stock <= 0))
+                    .filter((c, i, arr) => arr.findIndex(o => formatColorName(o.name) === formatColorName(c.name)) === i).map((c, i) => (
                     <div key={i} className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900">
                       <div className="w-2 h-2 rounded-full border border-white/20 flex-shrink-0" style={{ background: getColorBackground(c.name, c.hex || c.code) }} />
                       <span className="text-[10px] font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">{formatColorName(c.name)}</span>
@@ -877,8 +879,12 @@ const ProductDetail = () => {
                 <span className="text-xs font-black uppercase tracking-[0.2em] text-neutral-400 dark:text-neutral-500 flex-shrink-0">COLOURS</span>
               </div>
               <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-hide">
-                {product.colors.map((c, i) => {
-                  const isOutOfStock = c.stock !== undefined && c.stock <= 0;
+                {product.colors
+                  .filter((c, i, arr) => arr.findIndex(o => formatColorName(o.name) === formatColorName(c.name)) === i)
+                  .map((c, i) => {
+                  // Same-name colours (different ERP items) show once; sold out only if all are
+                  const same = product.colors.filter(o => formatColorName(o.name) === formatColorName(c.name));
+                  const isOutOfStock = same.every(o => o.stock !== undefined && o.stock <= 0);
                   return (
                     <div
                       key={i}

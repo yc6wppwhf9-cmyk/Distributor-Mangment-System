@@ -163,6 +163,7 @@ class CartItem(BaseModel):
     product_id: Optional[str] = None
     quantity: int = Field(default=1, ge=0)
     color: Optional[str] = Field(default="Standard")
+    sku: Optional[str] = None  # the colour's ERP item code: tells same-name colours apart
     price: float = Field(default=0.0, ge=0)
     product_name: Optional[str] = Field(default=None, max_length=200)
     product_image: Optional[str] = None
@@ -199,13 +200,14 @@ class Order(BaseModel):
     eway_bill_no: Optional[str] = None
     challan_no: Optional[str] = None
     invoice_synced_at: Optional[Any] = None
-    item_edit_remarks: Optional[List[dict]] = None
+    item_edit_remarks: Optional[List[dict]] = Field(default_factory=list)
 
 
 class InvoiceSyncItem(BaseModel):
     product_id: Optional[str] = None
     product_name: Optional[str] = None
     color: Optional[str] = "Standard"
+    sku: Optional[str] = None
     quantity: int = Field(default=0, ge=0)
     price: float = Field(default=0.0, ge=0)
 
