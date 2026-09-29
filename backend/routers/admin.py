@@ -632,9 +632,10 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 return m.group(1)
             return name
 
-        def trailing_colour(raw):
-            # "Priority Daisy 022 Shopping Bag PRNT FD-LPNK" -> "FUTURE DUSK+LIGHT PINK"; None if no colour
-            tokens = collapse_codes(" ".join(str(raw).upper().replace('-', ' ').split())).split()
+        def split_trailing_colour(raw):
+            # "Priority Daisy 022 Shopping Bag PRNT FD-LPNK" -> ("PRIORITY DAISY 022 SHOPPING BAG PRNT",
+            # "FUTURE DUSK+LIGHT PINK"); colour None if the name doesn't end in one
+            tokens = collapse_codes(" ".join(str(raw).upper().replace('-', ' ').replace('_', ' ').split())).split()
             found = []
             while tokens:
                 two = " ".join(tokens[-2:])
@@ -644,7 +645,21 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     found.insert(0, str(COLOR_MAP.get(tokens[-1], tokens[-1])).upper()); tokens = tokens[:-1]
                 else:
                     break
-            return "+".join(found) or None
+            return " ".join(tokens), ("+".join(found) or None)
+
+        def trailing_colour(raw):
+            return split_trailing_colour(raw)[1]
+
+        # Products whose name ends in a colour ("… Collection Bag NBL"), by the name without it, so
+        # the same design's other colours ("… Collection Bag BLK") are added to that product.
+        products_by_base, base_count = {}, {}
+        for p in all_products:
+            base, colour = split_trailing_colour(p.get('name', ''))
+            if colour and base:
+                key = canon_category(base)
+                base_count[key] = base_count.get(key, 0) + 1
+                products_by_base[key] = p
+        products_by_base = {k: v for k, v in products_by_base.items() if base_count[k] == 1 and k not in products_by_name}
 
         def strip_code_label(name):
             # Labels earlier syncs added to colour names: "(INV30847)", "(DM)", "(REL GT)"
@@ -739,7 +754,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     # Helper to check if name exists
                     def check_name(n):
-                        p = products_by_name.get(n)
+                        p = products_by_name.get(n) or products_by_base.get(n)
                         # A loose (non-exact) name match must not cross bag types: a Tiffin or Pouch
                         # row may not land in a School-bag "Assorted" product just by family name.
                         if p is not None and n != val and row_kind and p.get('category') in KIND_BY_CATEGORY \
@@ -749,7 +764,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     # 1. Exact Match
                     if check_name(val):
-                        targets.append((products_by_name[val], None))
+                        targets.append((check_name(val), None))
 
                     # 2. Strip Prefixes (e.g. "PRIORITY BAG" -> "BAG")
                     no_prefix_val = val
@@ -760,13 +775,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     if not targets and no_prefix_val != val:
                         if check_name(no_prefix_val):
-                            targets.append((products_by_name[no_prefix_val], None))
+                            targets.append((check_name(no_prefix_val), None))
 
                     # 2.2 Add Prefix (Reverse match)
                     if not targets:
                         for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
                             if check_name(f"{prefix} {val}"):
-                                targets.append((products_by_name[f"{prefix} {val}"], None))
+                                targets.append((check_name(f"{prefix} {val}"), None))
                                 break
 
                     # 2.5 USER REQUEST - Assorted/Numbered mapping
@@ -774,7 +789,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         no_category_val = re.sub(r'\b(COLLEGE BAG|LAPTOP BACKPACK|LAPTOP BAG|SCHOOL BAG|DUFFLE BAG|DUFFEL BAG|GYM BAG|BACKPACK|TREKKING BAG|TREKKING|TRAVELLING BAG|SHOPPING BAG|COLLECTION BAG|POUCH BAG|TIFFIN BAG LARGE|TIFFIN BAG|LUNCH BAG LARGE|LUNCH BAG BIG|LUNCH BAG SMALL|LUNCH BAG|SLING BAG|DAYPACK|FOAM FILE BAG|FILE BAG|BAG)\b', '', val).strip()
                         no_category_val = " ".join(no_category_val.split())
                         if no_category_val != val and check_name(no_category_val):
-                            targets.append((products_by_name[no_category_val], None))
+                            targets.append((check_name(no_category_val), None))
                             logging.info(f"Mapped category-stripped variant '{val}' to master '{no_category_val}'")
 
                         # Numbered variant -> ASSORTED/COMBO ASSORTED routing.
@@ -802,13 +817,13 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                 if has_combo:
                                     for combo_cand in [f"{base_guess} COMBO ASSORTED", f"PRIORITY {base_guess} COMBO ASSORTED"]:
                                         if check_name(combo_cand):
-                                            targets.append((products_by_name[combo_cand], None))
+                                            targets.append((check_name(combo_cand), None))
                                             logging.info(f"Mapped COMBO variant '{val}' to '{combo_cand}'")
                                             break
                                 if not targets:
                                     for cand in [base_guess, f"{base_guess} ASSORTED", f"PRIORITY {base_guess} ASSORTED"]:
                                         if check_name(cand):
-                                            targets.append((products_by_name[cand], None))
+                                            targets.append((check_name(cand), None))
                                             logging.info(f"Mapped numbered variant '{val}' to '{cand}'")
                                             break
                     else:
@@ -826,32 +841,32 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                 break
 
                         def advanced_check_name(b):
-                            if check_name(b): return products_by_name[b]
+                            if check_name(b): return check_name(b)
                             # Combo rows belong to the family's Combo product ("DRIFT 001 SCHOOL BAG
                             # COMBO" -> "PRIORITY DRIFT COMBO ASSORTED"), not the plain Assorted one.
                             if re.search(r'\bCOMBO\b', b):
                                 fam = re.match(r'^(.*?)(?:\s*\d{3,}.*|\s+COMBO\b.*)$', b).group(1).strip()
                                 fam_no_pref = re.sub(r'^(PRIORITY|LEVEL NXT|TRAWORLD)\s+', '', fam)
                                 for cand in dict.fromkeys([f"{fam} COMBO ASSORTED", f"{fam_no_pref} COMBO ASSORTED", f"PRIORITY {fam_no_pref} COMBO ASSORTED"]):
-                                    if check_name(cand): return products_by_name[cand]
+                                    if check_name(cand): return check_name(cand)
                             no_pref = b
                             for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
                                 if b.startswith(prefix):
                                     no_pref = b.replace(prefix, '', 1).strip()
                                     break
-                            if no_pref != b and check_name(no_pref): return products_by_name[no_pref]
+                            if no_pref != b and check_name(no_pref): return check_name(no_pref)
                             # Reverse: ERP omits the brand prefix the catalog name carries (e.g.
                             # "CAMBRIDGE 001 LAPTOP BAG" -> "PRIORITY CAMBRIDGE 001 LAPTOP BAG").
                             if no_pref == b:
                                 for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
-                                    if check_name(f"{prefix} {b}"): return products_by_name[f"{prefix} {b}"]
+                                    if check_name(f"{prefix} {b}"): return check_name(f"{prefix} {b}")
 
                             # Try appending "ASSORTED" directly with the design number intact —
                             # catalog names like "{Family} {Number} {Category} Assorted" keep the
                             # number before the suffix, unlike the number-stripped ASSORTED checks below.
-                            if check_name(f"{b} ASSORTED"): return products_by_name[f"{b} ASSORTED"]
-                            if no_pref != b and check_name(f"{no_pref} ASSORTED"): return products_by_name[f"{no_pref} ASSORTED"]
-                            if check_name(f"PRIORITY {no_pref} ASSORTED"): return products_by_name[f"PRIORITY {no_pref} ASSORTED"]
+                            if check_name(f"{b} ASSORTED"): return check_name(f"{b} ASSORTED")
+                            if no_pref != b and check_name(f"{no_pref} ASSORTED"): return check_name(f"{no_pref} ASSORTED")
+                            if check_name(f"PRIORITY {no_pref} ASSORTED"): return check_name(f"PRIORITY {no_pref} ASSORTED")
 
                             # Strip trailing category/bag-type words (e.g. "COLLEGE BAG") so a bare
                             # "{Family} {Number}" catalog name can still match a fully descriptive row.
@@ -859,40 +874,40 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                 no_cat = re.sub(r'\b(COLLEGE BAG|LAPTOP BACKPACK|LAPTOP BAG|SCHOOL BAG|DUFFLE BAG|DUFFEL BAG|GYM BAG|BACKPACK|TREKKING BAG|TREKKING|TRAVELLING BAG|SHOPPING BAG|COLLECTION BAG|POUCH BAG|TIFFIN BAG LARGE|TIFFIN BAG|LUNCH BAG LARGE|LUNCH BAG BIG|LUNCH BAG SMALL|LUNCH BAG|SLING BAG|DAYPACK|FOAM FILE BAG|FILE BAG|BAG)\b', '', tb).strip()
                                 no_cat = " ".join(no_cat.split())
                                 if no_cat != tb:
-                                    if check_name(no_cat): return products_by_name[no_cat]
-                                    if check_name(f"{no_cat} ASSORTED"): return products_by_name[f"{no_cat} ASSORTED"]
+                                    if check_name(no_cat): return check_name(no_cat)
+                                    if check_name(f"{no_cat} ASSORTED"): return check_name(f"{no_cat} ASSORTED")
 
                             for tb in [b, no_pref]:
                                 tb_no_num = re.sub(r'\s*\d{3,}\s*', ' ', tb).strip()
                                 tb_no_num = " ".join(tb_no_num.split())
                                 if tb_no_num != tb:
-                                    if check_name(tb_no_num): return products_by_name[tb_no_num]
-                                    if check_name(f"{tb_no_num} ASSORTED"): return products_by_name[f"{tb_no_num} ASSORTED"]
-                                    if check_name(f"PRIORITY {tb_no_num} ASSORTED"): return products_by_name[f"PRIORITY {tb_no_num} ASSORTED"]
+                                    if check_name(tb_no_num): return check_name(tb_no_num)
+                                    if check_name(f"{tb_no_num} ASSORTED"): return check_name(f"{tb_no_num} ASSORTED")
+                                    if check_name(f"PRIORITY {tb_no_num} ASSORTED"): return check_name(f"PRIORITY {tb_no_num} ASSORTED")
 
                                 m = re.match(r'^(.*?)\s*(\d{3,}).*$', tb)
                                 if m:
                                     bg = m.group(1).strip()
                                     num = m.group(2)
-                                    if check_name(bg): return products_by_name[bg]
-                                    if check_name(f"{bg} ASSORTED"): return products_by_name[f"{bg} ASSORTED"]
-                                    if check_name(f"PRIORITY {bg} ASSORTED"): return products_by_name[f"PRIORITY {bg} ASSORTED"]
+                                    if check_name(bg): return check_name(bg)
+                                    if check_name(f"{bg} ASSORTED"): return check_name(f"{bg} ASSORTED")
+                                    if check_name(f"PRIORITY {bg} ASSORTED"): return check_name(f"PRIORITY {bg} ASSORTED")
                                     # Keep the design number but drop everything trailing it (e.g.
                                     # ERP jargon like "W/o SHOLD CBM RETAIL") — catalog names for
                                     # individually-numbered products are often just "{Family} {Number}".
-                                    if check_name(f"{bg} {num}"): return products_by_name[f"{bg} {num}"]
-                                    if check_name(f"PRIORITY {bg} {num}"): return products_by_name[f"PRIORITY {bg} {num}"]
+                                    if check_name(f"{bg} {num}"): return check_name(f"{bg} {num}")
+                                    if check_name(f"PRIORITY {bg} {num}"): return check_name(f"PRIORITY {bg} {num}")
                                     # ERP often zero-pads the design number ("020") while the catalog
                                     # doesn't ("20") — also try the number with leading zeros stripped.
                                     num_int = str(int(num))
                                     if num_int != num:
-                                        if check_name(f"{bg} {num_int}"): return products_by_name[f"{bg} {num_int}"]
-                                        if check_name(f"PRIORITY {bg} {num_int}"): return products_by_name[f"PRIORITY {bg} {num_int}"]
+                                        if check_name(f"{bg} {num_int}"): return check_name(f"{bg} {num_int}")
+                                        if check_name(f"PRIORITY {bg} {num_int}"): return check_name(f"PRIORITY {bg} {num_int}")
                                     bg_compact = bg.replace(' ', '')
                                     if bg_compact != bg:
-                                        if check_name(bg_compact): return products_by_name[bg_compact]
-                                        if check_name(f"{bg_compact} ASSORTED"): return products_by_name[f"{bg_compact} ASSORTED"]
-                                        if check_name(f"PRIORITY {bg_compact} ASSORTED"): return products_by_name[f"PRIORITY {bg_compact} ASSORTED"]
+                                        if check_name(bg_compact): return check_name(bg_compact)
+                                        if check_name(f"{bg_compact} ASSORTED"): return check_name(f"{bg_compact} ASSORTED")
+                                        if check_name(f"PRIORITY {bg_compact} ASSORTED"): return check_name(f"PRIORITY {bg_compact} ASSORTED")
                             return None
 
                         variant_stripped_val = dm_stripped_val
