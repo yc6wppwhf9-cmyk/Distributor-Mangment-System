@@ -715,6 +715,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                                     no_pref = b.replace(prefix, '', 1).strip()
                                     break
                             if no_pref != b and check_name(no_pref): return products_by_name[no_pref]
+                            # Reverse: ERP omits the brand prefix the catalog name carries (e.g.
+                            # "CAMBRIDGE 001 LAPTOP BAG" -> "PRIORITY CAMBRIDGE 001 LAPTOP BAG").
+                            if no_pref == b:
+                                for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                    if check_name(f"{prefix} {b}"): return products_by_name[f"{prefix} {b}"]
 
                             # Try appending "ASSORTED" directly with the design number intact —
                             # catalog names like "{Family} {Number} {Category} Assorted" keep the
@@ -766,7 +771,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             return None
 
                         variant_stripped_val = dm_stripped_val
-                        for vkw in ['REL', 'GT', 'PLN', 'PRNT', 'VMM', 'READY', 'ECOMM']:
+                        for vkw in ['REL', 'GT', 'PLN', 'PRNT', 'VMM', 'READY', 'ECOMM', 'INSTITUTIONAL']:
                             variant_stripped_val = re.sub(r'\b' + vkw + r'\b', '', variant_stripped_val)
                         variant_stripped_val = re.sub(r'\bSTYLE BAZAAR\b|\bLEVELNXT\b|\bDM READY\b', '', variant_stripped_val)
                         variant_stripped_val = " ".join(variant_stripped_val.split())
@@ -858,7 +863,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                         if size_kw:
                             base = re.sub(r'\b\d{3,}\b', '', val)
                             base = re.sub(r'\b(' + '|'.join(MATERIAL_MARKERS) + r')\b', '', base)
-                            base = re.sub(r'\b(REL|GT|PLN|PRNT|VMM|READY|ECOMM)\b', '', base)
+                            base = re.sub(r'\b(REL|GT|PLN|PRNT|VMM|READY|ECOMM|INSTITUTIONAL)\b', '', base)
                             base = re.sub(r'\b' + size_kw.replace(' ', r'\s+') + r'\b', '', base)
 
                             base_tokens = base.split()
