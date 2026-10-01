@@ -25,4 +25,8 @@ async def create_indexes():
     await db.orders.create_index("status")
     await db.products.create_index("id")
     await db.products.create_index("category")
+    await db.users.create_index("last_active")
+    await db.audit_logs.create_index([("action", 1), ("timestamp", 1)])
+    await db.product_views.create_index("timestamp")
+    await db.product_views.create_index([("user_id", 1), ("product_id", 1), ("timestamp", -1)])
     logging.info("Database indexes created.")

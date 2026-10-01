@@ -197,6 +197,10 @@ const Navbar = ({ cartCount = 0 }) => {
                     STOCK & SALES
                     <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-red-600 transition-all duration-300 group-hover:w-full"></span>
                   </Link>
+                  <Link to="/admin/reports" className="relative text-sm font-bold text-slate-900 dark:text-white uppercase tracking-widest hover:text-red-600 transition-colors group py-2">
+                    REPORTS
+                    <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-red-600 transition-all duration-300 group-hover:w-full"></span>
+                  </Link>
                 </>
               ) : isWarehouse() ? (
                 <>
@@ -325,6 +329,9 @@ const Navbar = ({ cartCount = 0 }) => {
                       </Link>
                       <Link to="/admin/analytics" onClick={() => setMobileMenuOpen(false)} className="block px-4 py-4 text-slate-900 dark:text-white text-sm font-bold uppercase tracking-widest hover:bg-slate-50 dark:hover:bg-slate-900 rounded-xl transition-all border-b border-slate-50 dark:border-slate-800/50 last:border-0">
                         STOCK & SALES
+                      </Link>
+                      <Link to="/admin/reports" onClick={() => setMobileMenuOpen(false)} className="block px-4 py-4 text-slate-900 dark:text-white text-sm font-bold uppercase tracking-widest hover:bg-slate-50 dark:hover:bg-slate-900 rounded-xl transition-all border-b border-slate-50 dark:border-slate-800/50 last:border-0">
+                        REPORTS
                       </Link>
                     </>
                   ) : isWarehouse() ? (
@@ -496,6 +503,7 @@ const Navbar = ({ cartCount = 0 }) => {
 
                     <Link to="/admin" className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 hover:text-red-600 transition-colors">Overview</Link>
                     <Link to="/admin/analytics" className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 hover:text-red-600 transition-colors">Stock & Sales</Link>
+                    <Link to="/admin/reports" className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 hover:text-red-600 transition-colors">Reports</Link>
                   </>
                 ) : (
                   <>

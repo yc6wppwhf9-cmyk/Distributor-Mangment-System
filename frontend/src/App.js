@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import ProtectedRoute from './components/ProtectedRoute';
 import InstallPWA from './components/InstallPWA';
+import ActivityTracker from './components/ActivityTracker';
 import './App.css';
 
 // Lazy load pages
@@ -16,6 +17,7 @@ const OrderConfirmation = lazy(() => import('./pages/OrderConfirmation'));
 const DistributorDashboard = lazy(() => import('./pages/DistributorDashboard'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const AnalyticsDashboard = lazy(() => import('./pages/AnalyticsDashboard'));
+const ReportsDashboard = lazy(() => import('./pages/ReportsDashboard'));
 const TermsPage = lazy(() => import('./pages/TermsPage'));
 const ReturnPolicyPage = lazy(() => import('./pages/ReturnPolicyPage'));
 const WarehouseDashboard = lazy(() => import('./pages/WarehouseDashboard'));
@@ -36,6 +38,7 @@ function App() {
   return (
     <div className="App">
       <BrowserRouter>
+        <ActivityTracker />
         <Suspense fallback={<LoadingFallback />}>
           <Routes>
             <Route path="/" element={<ProtectedRoute><Landing /></ProtectedRoute>} />
@@ -49,6 +52,7 @@ function App() {
 
             <Route path="/admin" element={<ProtectedRoute adminOnly><AdminDashboard /></ProtectedRoute>} />
             <Route path="/admin/analytics" element={<ProtectedRoute adminOnly><AnalyticsDashboard /></ProtectedRoute>} />
+            <Route path="/admin/reports" element={<ProtectedRoute adminOnly><ReportsDashboard /></ProtectedRoute>} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/returns" element={<ReturnPolicyPage />} />
             <Route path="/reset-password" element={<ResetPassword />} />

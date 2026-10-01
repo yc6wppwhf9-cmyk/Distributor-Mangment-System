@@ -236,6 +236,9 @@ const ProductDetail = () => {
 
   useEffect(() => {
     loadProduct();
+    if (isAuthenticated()) {
+      api.post('/activity/product-view', { product_id: id }).catch(() => {});
+    }
   }, [id]);
 
   useEffect(() => {

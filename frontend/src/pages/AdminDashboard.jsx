@@ -1024,12 +1024,13 @@ const AdminDashboard = () => {
     { key: 'distributors', label: 'Distributors', icon: Users },
     { key: 'users', label: 'Users', icon: UserCog },
     { key: 'analytics', label: 'Analytics', icon: AreaChartIcon },
+    { key: 'reports', label: 'Reports', icon: Activity },
     { key: 'marketing', label: 'Marketing', icon: Zap },
     { key: 'feedback', label: 'Feedback', icon: MessageSquare },
     { key: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const NORMAL_ADMIN_TABS = new Set(['overview', 'orders', 'products', 'categories', 'distributors', 'marketing', 'feedback', 'analytics']);
+  const NORMAL_ADMIN_TABS = new Set(['overview', 'orders', 'products', 'categories', 'distributors', 'marketing', 'feedback', 'analytics', 'reports']);
 
   const visibleNav = NAV_ITEMS.filter(({ key: t }) => {
     if (isSuperAdmin()) return true;
@@ -1050,7 +1051,7 @@ const AdminDashboard = () => {
           {visibleNav.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
-              onClick={() => setActiveTab(key)}
+              onClick={() => (key === 'reports' ? navigate('/admin/reports') : setActiveTab(key))}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all group ${activeTab === key
                   ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900'
                   : 'text-neutral-500 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-900 hover:text-neutral-900 dark:hover:text-white'
@@ -1084,7 +1085,7 @@ const AdminDashboard = () => {
                 {visibleNav.map(({ key, label, icon: Icon }) => (
                   <button
                     key={key}
-                    onClick={() => { setActiveTab(key); setMobileNavOpen(false); }}
+                    onClick={() => { if (key === 'reports') { navigate('/admin/reports'); } else { setActiveTab(key); } setMobileNavOpen(false); }}
                     className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${activeTab === key
                       ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900'
                       : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-800'}`}
