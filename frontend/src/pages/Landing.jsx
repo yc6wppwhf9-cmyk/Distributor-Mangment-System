@@ -380,7 +380,7 @@ const Landing = () => {
                     </div>
                   </div>
                   <div className="pt-4 md:pt-5 pb-2 px-2 md:px-3 flex-1 flex flex-col justify-end bg-transparent">
-                    <h3 className="text-[12px] md:text-lg font-black text-slate-900 dark:text-white uppercase tracking-tight mb-1 truncate leading-tight">PRIORITY {p.name}</h3>
+                    <h3 className="text-[12px] md:text-lg font-black text-slate-900 dark:text-white uppercase tracking-tight mb-1 truncate leading-tight">{/^priority\b/i.test((p.name || '').trim()) ? p.name : `PRIORITY ${p.name}`}</h3>
                     <div className="flex items-center gap-2 mt-auto">
                       <span className="text-[14px] md:text-xl font-black text-slate-900 dark:text-white">₹{Math.round(p.price).toLocaleString()}</span>
                       {p.mrp > p.price && (
