@@ -2358,9 +2358,9 @@ const AdminDashboard = () => {
                           {Array.isArray(item.replies) && item.replies.length > 0 && (
                             <div className="mt-4 space-y-2">
                               {item.replies.map((r, idx) => (
-                                <div key={idx} className="ml-6 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-900/30">
+                                <div key={idx} className={`p-3 rounded-2xl border ${r.role === 'distributor' ? 'mr-6 bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800' : 'ml-6 bg-emerald-50 dark:bg-emerald-900/10 border-emerald-100 dark:border-emerald-900/30'}`}>
                                   <p className="text-sm text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap">{r.text}</p>
-                                  <p className="text-[10px] font-bold text-neutral-500 mt-1">Reply by {r.by} • {new Date(r.created_at).toLocaleString()}</p>
+                                  <p className="text-[10px] font-bold text-neutral-500 mt-1">{r.role === 'distributor' ? 'Distributor' : 'Admin'} · {r.by} • {new Date(r.created_at).toLocaleString()}</p>
                                 </div>
                               ))}
                             </div>

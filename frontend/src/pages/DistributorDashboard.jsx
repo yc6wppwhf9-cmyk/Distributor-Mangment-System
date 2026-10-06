@@ -4,7 +4,8 @@ import { toast } from 'sonner';
 import {
   Package, ShoppingBag, IndianRupee, Download, TrendingUp, Search,
   ChevronRight, LayoutDashboard, Clock, History, Box, Truck, FileText,
-  ExternalLink, XCircle, CheckCircle, AlertCircle, X, Ban, FileSpreadsheet
+  ExternalLink, XCircle, CheckCircle, AlertCircle, X, Ban, FileSpreadsheet,
+  MessageSquare, Send
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Navbar from '../components/Navbar';
@@ -24,6 +25,9 @@ const DistributorDashboard = () => {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [cancellingId, setCancellingId] = useState(null);
+  const [feedbacks, setFeedbacks] = useState([]);
+  const [feedbackReplies, setFeedbackReplies] = useState({});
+  const [sendingReplyId, setSendingReplyId] = useState(null);
   const user = getUser();
   const navigate = useNavigate();
 
@@ -44,10 +48,40 @@ const DistributorDashboard = () => {
       setStats(statsRes.data);
       setCartCount(cartRes.data.items?.length || 0);
       setProducts(productsRes.data || []);
+      api.get('/feedback/mine')
+        .then(res => setFeedbacks(Array.isArray(res.data) ? res.data : []))
+        .catch(() => {});
     } catch (error) {
       toast.error('Failed to load dashboard data');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const unreadFeedbackCount = feedbacks.filter(f => f.distributor_unread).length;
+
+  useEffect(() => {
+    if (activeTab === 'feedback' && unreadFeedbackCount > 0) {
+      api.put('/feedback/mine/seen').catch(() => {});
+      setFeedbacks(prev => prev.map(f => ({ ...f, distributor_unread: false })));
+    }
+  }, [activeTab, unreadFeedbackCount]);
+
+  const handleFeedbackReply = async (feedbackId) => {
+    const text = (feedbackReplies[feedbackId] || '').trim();
+    if (!text) return;
+    setSendingReplyId(feedbackId);
+    try {
+      const res = await api.post(`/feedback/${feedbackId}/reply`, { reply_text: text });
+      setFeedbacks(prev => prev.map(f => f.id === feedbackId
+        ? { ...f, replies: [...(f.replies || []), res.data.reply] }
+        : f));
+      setFeedbackReplies(prev => ({ ...prev, [feedbackId]: '' }));
+      toast.success('Reply sent');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to send reply');
+    } finally {
+      setSendingReplyId(null);
     }
   };
 
@@ -546,6 +580,7 @@ const DistributorDashboard = () => {
           {[
             { id: 'overview', label: 'Overview', icon: LayoutDashboard },
             { id: 'orders', label: 'Orders & Shipments', icon: History },
+            { id: 'feedback', label: 'Feedback', icon: MessageSquare, badge: unreadFeedbackCount },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -556,6 +591,9 @@ const DistributorDashboard = () => {
                 }`}
             >
               <tab.icon className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> {tab.label}
+              {tab.badge > 0 && (
+                <span className="ml-1 bg-red-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">{tab.badge}</span>
+              )}
             </button>
           ))}
         </div>
@@ -724,6 +762,79 @@ const DistributorDashboard = () => {
                 <div className="grid grid-cols-1 gap-3 sm:gap-6">
                   {filteredOrders.map(order => (
                     <OrderItem key={order.id} order={order} />
+                  ))}
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {activeTab === 'feedback' && (
+            <motion.div
+              key="feedback"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+            >
+              <div className="mb-4 sm:mb-8">
+                <h2 className="text-lg sm:text-2xl font-black uppercase tracking-tighter text-neutral-900 dark:text-white">My Feedback</h2>
+                <p className="text-[11px] font-bold text-neutral-400 uppercase tracking-widest">Replies from the team appear here</p>
+              </div>
+
+              {feedbacks.length === 0 ? (
+                <div className="text-center py-16 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-100 dark:border-neutral-800">
+                  <MessageSquare className="w-10 h-10 text-neutral-200 dark:text-neutral-800 mx-auto mb-4" />
+                  <p className="text-sm font-black uppercase tracking-widest text-neutral-400">No feedback yet</p>
+                  <p className="text-xs text-neutral-400 mt-2">Open any product page to send feedback.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:gap-6">
+                  {feedbacks.map(item => (
+                    <div key={item.id} className="p-4 sm:p-6 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800">
+                      <div className="flex justify-between items-start gap-3 mb-3">
+                        <div>
+                          <h4 className="font-black text-neutral-900 dark:text-white">{item.product_name || 'Product'}</h4>
+                          <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">{new Date(item.created_at).toLocaleString()}</p>
+                        </div>
+                        {item.product_id && (
+                          <button onClick={() => navigate(`/product/${item.product_id}`)} className="text-[10px] font-black uppercase tracking-widest text-neutral-400 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1">
+                            View <ChevronRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="mr-6 p-3 rounded-2xl bg-neutral-50 dark:bg-black border border-neutral-100 dark:border-neutral-800">
+                          <p className="text-sm text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap">{item.feedback_text}</p>
+                          <p className="text-[10px] font-bold text-neutral-400 mt-1">You</p>
+                        </div>
+                        {(item.replies || []).map((r, idx) => (
+                          <div key={idx} className={`p-3 rounded-2xl border ${r.role === 'distributor' ? 'mr-6 bg-neutral-50 dark:bg-black border-neutral-100 dark:border-neutral-800' : 'ml-6 bg-emerald-50 dark:bg-emerald-900/10 border-emerald-100 dark:border-emerald-900/30'}`}>
+                            <p className="text-sm text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap">{r.text}</p>
+                            <p className="text-[10px] font-bold text-neutral-400 mt-1">
+                              {r.role === 'distributor' ? 'You' : `Priority Bags · ${r.by}`} • {new Date(r.created_at).toLocaleString()}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="mt-3 flex gap-2 items-end">
+                        <textarea
+                          value={feedbackReplies[item.id] || ''}
+                          onChange={(e) => setFeedbackReplies(prev => ({ ...prev, [item.id]: e.target.value }))}
+                          placeholder="Write a reply..."
+                          rows={2}
+                          maxLength={2000}
+                          className="flex-1 p-3 rounded-xl bg-white border border-neutral-200 dark:border-neutral-700 dark:bg-black text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-neutral-500 resize-none"
+                        />
+                        <Button
+                          onClick={() => handleFeedbackReply(item.id)}
+                          disabled={sendingReplyId === item.id || !(feedbackReplies[item.id] || '').trim()}
+                          className="h-11 px-4 rounded-xl bg-black text-white dark:bg-white dark:text-black font-black uppercase text-[10px] tracking-widest"
+                        >
+                          {sendingReplyId === item.id ? 'Sending...' : <>Reply <Send className="w-3 h-3 ml-1" /></>}
+                        </Button>
+                      </div>
+                    </div>
                   ))}
                 </div>
               )}
