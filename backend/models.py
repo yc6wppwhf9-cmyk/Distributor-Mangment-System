@@ -235,12 +235,14 @@ class Feedback(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     user_id: str
     user_name: str
+    user_email: Optional[str] = None
     product_id: str
     product_name: str
     feedback_text: str
     audio_url: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     is_read: bool = False
+    replies: List[dict] = Field(default_factory=list)
 
 
 class FeedbackCreate(BaseModel):

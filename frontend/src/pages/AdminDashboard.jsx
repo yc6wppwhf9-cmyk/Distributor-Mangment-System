@@ -136,6 +136,8 @@ const AdminDashboard = () => {
   const [editingBanner, setEditingBanner] = useState(null);
   const [bannerForm, setBannerForm] = useState({ url: '', title: '', subtitle: '', tag: '', active: true });
   const [feedbacks, setFeedbacks] = useState([]);
+  const [feedbackReplies, setFeedbackReplies] = useState({});
+  const [sendingReplyId, setSendingReplyId] = useState(null);
   const [advancedAnalytics, setAdvancedAnalytics] = useState(null);
   const [settingsSection, setSettingsSection] = useState('security');
   const [selectedProducts, setSelectedProducts] = useState([]);
@@ -2353,20 +2355,63 @@ const AdminDashboard = () => {
                             <p className="text-neutral-700 dark:text-neutral-300 font-medium leading-relaxed italic">"{item.feedback_text}"</p>
                           </div>
 
-                          {!item.is_read && (
-                            <div className="mt-4 flex justify-end">
+                          {Array.isArray(item.replies) && item.replies.length > 0 && (
+                            <div className="mt-4 space-y-2">
+                              {item.replies.map((r, idx) => (
+                                <div key={idx} className="ml-6 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-900/30">
+                                  <p className="text-sm text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap">{r.text}</p>
+                                  <p className="text-[10px] font-bold text-neutral-500 mt-1">Reply by {r.by} • {new Date(r.created_at).toLocaleString()}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="mt-4 space-y-2">
+                            <Textarea
+                              value={feedbackReplies[item.id] || ''}
+                              onChange={(e) => setFeedbackReplies(prev => ({ ...prev, [item.id]: e.target.value }))}
+                              placeholder="Write a reply to the distributor (sent by email)..."
+                              className="min-h-[70px] rounded-2xl text-sm"
+                            />
+                            <div className="flex justify-end gap-2">
+                              {!item.is_read && (
+                                <Button
+                                  onClick={async () => {
+                                    await api.put(`/admin/feedbacks/${item.id}/read`);
+                                    setFeedbacks(prev => prev.map(f => f.id === item.id ? { ...f, is_read: true } : f));
+                                    toast.success('Marked as read');
+                                  }}
+                                  variant="outline"
+                                  className="h-9 px-4 rounded-xl text-[10px] font-black uppercase tracking-widest"
+                                >
+                                  Mark as Read
+                                </Button>
+                              )}
                               <Button
+                                disabled={sendingReplyId === item.id || !(feedbackReplies[item.id] || '').trim()}
                                 onClick={async () => {
-                                  await api.put(`/admin/feedbacks/${item.id}/read`);
-                                  setFeedbacks(prev => prev.map(f => f.id === item.id ? { ...f, is_read: true } : f));
-                                  toast.success('Marked as read');
+                                  const text = (feedbackReplies[item.id] || '').trim();
+                                  if (!text) return;
+                                  setSendingReplyId(item.id);
+                                  try {
+                                    const res = await api.post(`/admin/feedbacks/${item.id}/reply`, { reply_text: text });
+                                    setFeedbacks(prev => prev.map(f => f.id === item.id
+                                      ? { ...f, is_read: true, replies: [...(f.replies || []), res.data.reply] }
+                                      : f));
+                                    setFeedbackReplies(prev => ({ ...prev, [item.id]: '' }));
+                                    toast.success(res.data.emailed ? 'Reply sent to distributor' : 'Reply saved (no distributor email on file)');
+                                  } catch (err) {
+                                    toast.error(err.response?.data?.detail || 'Failed to send reply');
+                                  } finally {
+                                    setSendingReplyId(null);
+                                  }
                                 }}
                                 className="h-9 px-4 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-[10px] font-black uppercase tracking-widest hover:bg-neutral-800 dark:hover:bg-neutral-200"
                               >
-                                Mark as Read
+                                {sendingReplyId === item.id ? 'Sending...' : 'Send Reply'}
                               </Button>
                             </div>
-                          )}
+                          </div>
                         </div>
                       ))
                     )}
