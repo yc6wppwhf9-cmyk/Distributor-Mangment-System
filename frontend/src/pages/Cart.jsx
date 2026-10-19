@@ -171,12 +171,6 @@ const Cart = () => {
                     <span>Subtotal</span>
                     <span className="text-white">₹{calculateTotal().toLocaleString()}</span>
                   </div>
-                  <div className="flex justify-between items-center pt-2">
-                    <span className="bg-white/10 text-white text-xs font-black px-3 py-1.5 rounded-full uppercase tracking-widest">
-                      Shipping
-                    </span>
-                    <span className="text-green-500 font-black">FREE SERVICE</span>
-                  </div>
                 </div>
 
                 <div className="pt-8 border-t border-white/20 mb-10 relative">
