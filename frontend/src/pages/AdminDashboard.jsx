@@ -189,6 +189,7 @@ const AdminDashboard = () => {
   }, [productForm.mrp, productForm.special_discount]);
   const [passwordForm, setPasswordForm] = useState({ old: '', new: '', confirm: '' });
   const [newAdminForm, setNewAdminForm] = useState({ name: '', email: '', password: '' });
+  const [adminUsers, setAdminUsers] = useState([]);
 
   useEffect(() => { setSelectedProducts([]); loadData(); }, [activeTab, analyticsDateFilter, usersSubTab]);
 
@@ -753,6 +754,34 @@ const AdminDashboard = () => {
     } catch (error) { toast.error(error.response?.data?.detail || "Failed", { id: tid }); }
   };
 
+  const loadAdminUsers = async () => {
+    try {
+      const res = await api.get('/admin/users', { params: { role: 'admin' } });
+      setAdminUsers(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      setAdminUsers([]);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'settings' && settingsSection === 'admins' && isSuperAdmin()) loadAdminUsers();
+  }, [activeTab, settingsSection]);
+
+  const handleMakeDistributor = (u) => triggerConfirm(
+    'Make Distributor?',
+    `${u.name} (${u.email}) will lose admin access and become a distributor. Their password stays the same.`,
+    async () => {
+      const tid = toast.loading('Updating...');
+      try {
+        await api.put(`/admin/users/${u.id}/role`, { role: 'distributor' });
+        toast.success(`${u.name} is now a distributor`, { id: tid });
+        setAdminUsers(prev => prev.filter(a => a.id !== u.id));
+      } catch (error) {
+        toast.error(error.response?.data?.detail || 'Failed to change role', { id: tid });
+      }
+    }
+  );
+
   const handleCreateAdmin = async (e) => {
     e.preventDefault();
     const tid = toast.loading('Creating Admin...');
@@ -760,6 +789,7 @@ const AdminDashboard = () => {
       await api.post('/auth/register', { ...newAdminForm, role: 'admin' });
       toast.success('New Admin Created!', { id: tid });
       setNewAdminForm({ name: '', email: '', password: '' });
+      loadAdminUsers();
     } catch (error) {
       const msg = parsePydanticErrors(error.response?.data?.detail);
       toast.error(msg || "Failed to create admin", { id: tid });
@@ -2284,6 +2314,32 @@ const AdminDashboard = () => {
                             Create Admin User
                           </Button>
                         </form>
+
+                        <div className="mt-10">
+                          <h3 className="text-sm font-black uppercase tracking-widest text-neutral-900 dark:text-neutral-100 mb-4">Existing Admins</h3>
+                          {adminUsers.length === 0 ? (
+                            <p className="text-sm text-neutral-400">No admin accounts found.</p>
+                          ) : (
+                            <div className="space-y-2">
+                              {adminUsers.map(u => (
+                                <div key={u.id} className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800">
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-neutral-900 dark:text-neutral-100 truncate">{u.name}</p>
+                                    <p className="text-xs text-neutral-400 truncate">{u.email}</p>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => handleMakeDistributor(u)}
+                                    className="h-9 px-4 rounded-xl text-[10px] font-black uppercase tracking-widest shrink-0"
+                                  >
+                                    Make Distributor
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
 

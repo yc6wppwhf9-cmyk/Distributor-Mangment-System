@@ -108,6 +108,35 @@ async def delete_user(user_id: str, current_user: User = Depends(get_admin_user)
     return {"message": "User deleted successfully"}
 
 
+@router.put("/admin/users/{user_id}/role")
+async def change_user_role(user_id: str, payload: dict = Body(...), current_user: User = Depends(get_super_admin_user)):
+    new_role = payload.get("role")
+    if new_role not in {"admin", "distributor"}:
+        raise HTTPException(status_code=400, detail="Role can only be changed to admin or distributor")
+    if user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot change your own role")
+
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "role": 1, "name": 1})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.get("role") not in {"admin", "distributor"}:
+        raise HTTPException(status_code=400, detail="Only admin and distributor accounts can be switched")
+
+    await db.users.update_one({"id": user_id}, {"$set": {"role": new_role}})
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "action": "user_role_changed",
+        "target_id": user_id,
+        "target_name": user.get("name"),
+        "old_role": user.get("role"),
+        "new_role": new_role,
+        "performed_by": current_user.id,
+        "performed_by_name": current_user.name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"message": f"Role changed to {new_role}"}
+
+
 @router.delete("/distributors/{user_id}")
 async def delete_distributor(user_id: str, current_user: User = Depends(get_admin_user)):
     # Backward compatibility
