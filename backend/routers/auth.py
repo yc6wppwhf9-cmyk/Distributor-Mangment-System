@@ -12,6 +12,7 @@ import resend
 
 from ..config import SECRET_KEY, ALGORITHM, cipher_suite, _RESET_TOKEN_EXPIRE_MINUTES
 from ..database import db
+from .maintenance import get_maintenance_state
 from ..models import User, UserCreate, UserLogin, PasswordChange, Token, ForgotPasswordRequest, ResetPasswordRequest
 from ..dependencies import (
     get_current_user, get_admin_user, get_password_hash, verify_password,
@@ -87,6 +88,11 @@ async def login(request: Request, credentials: UserLogin):
 
     if not user or not verify_password(credentials.password, user['hashed_password']):
         raise HTTPException(status_code=401, detail="Invalid credentials. Please check your username/email and password.")
+
+    if user.get('role') != 'super_admin':
+        state = await get_maintenance_state()
+        if state["enabled"]:
+            raise HTTPException(status_code=503, detail=state["message"])
 
     user_obj = User(**{k: v for k, v in user.items() if k != 'hashed_password'})
     if isinstance(user_obj.created_at, str):

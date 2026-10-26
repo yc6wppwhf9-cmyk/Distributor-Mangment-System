@@ -38,6 +38,9 @@ api.interceptors.response.use(
   (error) => {
     // If we get a 401 on login, don't logout/redirect, just let the component handle the error message
     const isLoginRequest = error.config?.url?.includes('/auth/login');
+    if (error.response?.status === 503 && error.response.data?.maintenance) {
+      window.dispatchEvent(new CustomEvent('maintenance', { detail: { message: error.response.data.detail } }));
+    }
     if (error.response && error.response.status === 401 && !isLoginRequest) {
       logout();
     }

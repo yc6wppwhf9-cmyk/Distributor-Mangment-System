@@ -8,7 +8,7 @@ import imaplib
 import email
 
 from fastapi import FastAPI, APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -20,7 +20,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from .config import UPLOAD_DIR
 from .database import db, client, create_indexes
-from .routers import auth, categories, banners, products, cart, orders, admin, sales, reports, management, interakt_router, feedback, price_approvals, activity
+from .routers import auth, categories, banners, products, cart, orders, admin, sales, reports, management, interakt_router, feedback, price_approvals, activity, maintenance
+from .routers.maintenance import get_maintenance_state
+from .config import SECRET_KEY, ALGORITHM
+from jose import jwt, JWTError
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,6 +54,37 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+# Maintenance mode — while on, only super_admin can use the API.
+# Added before CORS so blocked responses still carry CORS headers.
+_MAINTENANCE_OPEN_PATHS = ("/maintenance/status", "/auth/login", "/privacy")
+
+
+class MaintenanceMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if request.method == "OPTIONS" or path == "/" or path.startswith(_MAINTENANCE_OPEN_PATHS):
+            return await call_next(request)
+
+        state = await get_maintenance_state()
+        if not state["enabled"]:
+            return await call_next(request)
+
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            try:
+                payload = jwt.decode(auth_header[7:], SECRET_KEY, algorithms=[ALGORITHM])
+                user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0, "role": 1})
+                if user and user.get("role") == "super_admin":
+                    return await call_next(request)
+            except JWTError:
+                pass
+
+        return JSONResponse(status_code=503, content={"detail": state["message"], "maintenance": True})
+
+
+app.add_middleware(MaintenanceMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -219,6 +253,7 @@ api_router.include_router(interakt_router.router)
 api_router.include_router(feedback.router)
 api_router.include_router(price_approvals.router)
 api_router.include_router(activity.router)
+api_router.include_router(maintenance.router)
 
 app.include_router(api_router)
 

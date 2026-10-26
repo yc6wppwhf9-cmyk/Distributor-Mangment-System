@@ -4,6 +4,7 @@ import { Toaster } from 'sonner';
 import ProtectedRoute from './components/ProtectedRoute';
 import InstallPWA from './components/InstallPWA';
 import ActivityTracker from './components/ActivityTracker';
+import MaintenanceGate from './components/MaintenanceGate';
 import './App.css';
 
 // Lazy load pages
@@ -39,6 +40,7 @@ function App() {
     <div className="App">
       <BrowserRouter>
         <ActivityTracker />
+        <MaintenanceGate>
         <Suspense fallback={<LoadingFallback />}>
           <Routes>
             <Route path="/" element={<ProtectedRoute><Landing /></ProtectedRoute>} />
@@ -62,6 +64,7 @@ function App() {
 
           </Routes>
         </Suspense>
+        </MaintenanceGate>
         <InstallPWA />
       </BrowserRouter>
       <Toaster position="top-right" richColors duration={2000} />

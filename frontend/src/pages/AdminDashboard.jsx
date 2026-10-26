@@ -190,6 +190,7 @@ const AdminDashboard = () => {
   const [passwordForm, setPasswordForm] = useState({ old: '', new: '', confirm: '' });
   const [newAdminForm, setNewAdminForm] = useState({ name: '', email: '', password: '' });
   const [adminUsers, setAdminUsers] = useState([]);
+  const [maintenance, setMaintenance] = useState({ enabled: false, message: '' });
 
   useEffect(() => { setSelectedProducts([]); loadData(); }, [activeTab, analyticsDateFilter, usersSubTab]);
 
@@ -766,6 +767,23 @@ const AdminDashboard = () => {
   useEffect(() => {
     if (activeTab === 'settings' && settingsSection === 'admins' && isSuperAdmin()) loadAdminUsers();
   }, [activeTab, settingsSection]);
+
+  useEffect(() => {
+    if (activeTab === 'settings' && settingsSection === 'maintenance') {
+      api.get('/maintenance/status').then(res => setMaintenance(res.data)).catch(() => {});
+    }
+  }, [activeTab, settingsSection]);
+
+  const saveMaintenance = async (enabled) => {
+    const tid = toast.loading(enabled ? 'Taking portal down...' : 'Bringing portal back...');
+    try {
+      const res = await api.put('/admin/maintenance', { enabled, message: maintenance.message });
+      setMaintenance(res.data);
+      toast.success(enabled ? 'Maintenance mode is ON' : 'Portal is live again', { id: tid });
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Failed to update', { id: tid });
+    }
+  };
 
   const handleMakeDistributor = (u) => triggerConfirm(
     'Make Distributor?',
@@ -2224,6 +2242,7 @@ const AdminDashboard = () => {
                       {[
                         { key: 'security', label: 'Security', icon: ShieldAlert, desc: 'Password & access' },
                         { key: 'admins', label: 'Admin Accounts', icon: Users, desc: 'Create & manage admins' },
+                        { key: 'maintenance', label: 'Maintenance', icon: Settings, desc: 'Take portal offline' },
                         { key: 'danger', label: 'Danger Zone', icon: AlertTriangle, desc: 'Destructive actions', red: true },
                       ].map(({ key, label, icon: Icon, desc, red }) => (
                         <button
@@ -2340,6 +2359,55 @@ const AdminDashboard = () => {
                             </div>
                           )}
                         </div>
+                      </div>
+                    )}
+
+                    {settingsSection === 'maintenance' && (
+                      <div className="bg-white dark:bg-black rounded-[40px] border border-neutral-100 dark:border-neutral-800 shadow-xl p-8 md:p-10">
+                        <div className="flex items-center gap-4 mb-8">
+                          <div className={`w-12 h-12 rounded-2xl flex items-center justify-center ${maintenance.enabled ? 'bg-red-600' : 'bg-emerald-600'}`}>
+                            <Settings className="w-6 h-6 text-white" />
+                          </div>
+                          <div>
+                            <h2 className="text-2xl font-black text-neutral-900 dark:text-neutral-100">Maintenance Mode</h2>
+                            <p className={`text-sm font-bold ${maintenance.enabled ? 'text-red-600' : 'text-emerald-600'}`}>
+                              {maintenance.enabled ? 'ON — portal is down for all users' : 'OFF — portal is live'}
+                            </p>
+                          </div>
+                        </div>
+                        <p className="text-sm text-neutral-500 mb-6">
+                          While maintenance mode is on, distributors, sales, warehouse, management and admin users see a maintenance page and cannot log in or use the portal. Only Super Admin can still use it.
+                        </p>
+                        <div className="space-y-2 mb-6">
+                          <Label className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">Message shown to users</Label>
+                          <Textarea
+                            value={maintenance.message}
+                            onChange={e => setMaintenance({ ...maintenance, message: e.target.value })}
+                            maxLength={500}
+                            className="min-h-[90px] rounded-2xl border-2 border-neutral-100 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100"
+                          />
+                        </div>
+                        {maintenance.enabled ? (
+                          <div className="flex flex-col sm:flex-row gap-3">
+                            <Button onClick={() => saveMaintenance(false)} className="flex-1 h-12 bg-emerald-600 text-white font-black rounded-2xl hover:bg-emerald-700 uppercase tracking-widest text-xs">
+                              Bring Portal Back Online
+                            </Button>
+                            <Button onClick={() => saveMaintenance(true)} variant="outline" className="h-12 rounded-2xl font-black uppercase tracking-widest text-xs">
+                              Update Message
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            onClick={() => triggerConfirm(
+                              'Take portal down?',
+                              'All users except Super Admin will be blocked until you turn maintenance mode off.',
+                              () => saveMaintenance(true)
+                            )}
+                            className="w-full h-12 bg-red-600 text-white font-black rounded-2xl hover:bg-red-700 uppercase tracking-widest text-xs"
+                          >
+                            Turn On Maintenance Mode
+                          </Button>
+                        )}
                       </div>
                     )}
 
