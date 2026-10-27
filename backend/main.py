@@ -73,13 +73,17 @@ class MaintenanceMiddleware(BaseHTTPMiddleware):
 
         auth_header = request.headers.get("authorization", "")
         if auth_header.lower().startswith("bearer "):
+            # An expired or invalid session must still get 401 so the app logs
+            # the user out and the super admin can sign in again.
             try:
                 payload = jwt.decode(auth_header[7:], SECRET_KEY, algorithms=[ALGORITHM])
-                user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0, "role": 1})
-                if user and user.get("role") == "super_admin":
-                    return await call_next(request)
             except JWTError:
-                pass
+                return JSONResponse(status_code=401, content={"detail": "Session expired. Please log in again."})
+            user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0, "role": 1})
+            if not user:
+                return JSONResponse(status_code=401, content={"detail": "User not found"})
+            if user.get("role") == "super_admin":
+                return await call_next(request)
 
         return JSONResponse(status_code=503, content={"detail": state["message"], "maintenance": True})
 
