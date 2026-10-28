@@ -397,6 +397,68 @@ async def bulk_update_stock(
         raise HTTPException(status_code=500, detail=f"Stock Update Failed: {str(e)}")
 
 
+async def _update_prices_by_sku(df, sku_col, price_col, current_user):
+    """Set the price of each product found by one of its colour SKUs.
+
+    MRP is recalculated from the product's discount so the admin product
+    form (which derives price from MRP) keeps the same price on save.
+    """
+    updated, unchanged, not_found, invalid = [], 0, [], []
+    seen_products = {}
+    for row in df.to_dict('records'):
+        sku = str(row.get(sku_col) or '').strip().upper()
+        if not sku or sku == 'NAN':
+            continue
+        try:
+            new_price = float(re.sub(r'[^0-9.]', '', str(row.get(price_col) or '')))
+        except ValueError:
+            new_price = 0
+        if new_price <= 0:
+            invalid.append(sku)
+            continue
+
+        product = await db.products.find_one(
+            {"$or": [{"colors.sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}},
+                     {"sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}}]},
+            {"_id": 0, "id": 1, "name": 1, "price": 1, "discount_percentage": 1, "special_discount": 1}
+        )
+        if not product:
+            not_found.append(sku)
+            continue
+        if product["id"] in seen_products:
+            continue  # other colours of the same product carry the same price
+        seen_products[product["id"]] = new_price
+
+        if abs((product.get("price") or 0) - new_price) < 0.01:
+            unchanged += 1
+            continue
+
+        discount = (product.get("discount_percentage") or 0) + (product.get("special_discount") or 0)
+        update = {"price": new_price}
+        if 0 < discount < 100:
+            factor = 1 - discount / 100
+            mrp = round(new_price / factor)
+            update["mrp"] = mrp if round(mrp * factor) == round(new_price) else round(new_price / factor, 2)
+        await db.products.update_one({"id": product["id"]}, {"$set": update})
+        updated.append({"name": product.get("name"), "old_price": product.get("price"), "new_price": new_price})
+
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "action": "bulk_price_update_by_sku",
+        "details": updated,
+        "performed_by": current_user.id,
+        "performed_by_name": current_user.name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    invalidate_products_cache()
+    msg = f"Updated {len(updated)} products, {unchanged} already correct."
+    if not_found:
+        msg += f" {len(not_found)} codes not found: {', '.join(not_found[:10])}{'...' if len(not_found) > 10 else ''}."
+    if invalid:
+        msg += f" {len(invalid)} rows skipped (no valid price)."
+    return {"message": msg, "updated": updated, "not_found": not_found}
+
+
 @router.post("/products/price-update")
 async def bulk_update_prices(
     file: UploadFile = File(...),
@@ -417,6 +479,12 @@ async def bulk_update_prices(
                 n_opt = normalize(opt)
                 if n_opt in cols: return cols[n_opt]
             return None
+
+        # Exact mode: rows identified by item code (SKU / INV), price set per product
+        sku_col = get_col(['SKU', 'INV', 'ITEM CODE', 'ITEMCODE'])
+        exact_price_col = get_col(['NEW PRICE', 'NET PRICE', 'PRICE'])
+        if sku_col and exact_price_col:
+            return await _update_prices_by_sku(df, sku_col, exact_price_col, current_user)
 
         # Headers logic based on user's manual price list format
         group_col = get_col(['NAME', 'PRODUCT NAME', 'PRODUCT', 'DESIGN GROUP', 'DESIGNGROUP', 'DESIGN', 'GROUP', 'MODEL', 'PARTICULARS'])
@@ -481,7 +549,10 @@ async def bulk_update_prices(
                 query['sub_category'] = {"$regex": f"^{re.escape(sub_cat)}$", "$options": "i"}
 
             logging.info(f"Price Update Query: {query} -> New MRP: {new_mrp}, New Price: {new_price}")
-            res = await db.products.update_many(query, {"$set": {"mrp": new_mrp, "price": new_price}})
+            update = {"price": new_price}
+            if new_mrp > 0:
+                update["mrp"] = new_mrp
+            res = await db.products.update_many(query, {"$set": update})
             updated_count += res.modified_count
             if res.modified_count > 0:
                 logging.info(f"   Updated {res.modified_count} products for group '{group}'")
