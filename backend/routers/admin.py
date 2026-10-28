@@ -485,6 +485,11 @@ async def get_advanced_analytics(
     }
 
 
+# Brand words ERP item names may start with; ignored when matching to portal products
+# ("Reliance Jasmine 023 Shopping Bag LPNK" -> "Jasmine 023 Shopping Bag LPNK").
+BRAND_PREFIXES = ['PRIORITY', 'LEVEL NXT', 'TRAWORLD', 'RELIANCE', 'ROSHAN']
+
+
 async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=None):
     try:
         # Normalize columns robustly
@@ -797,7 +802,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     # 2. Strip Prefixes (e.g. "PRIORITY BAG" -> "BAG")
                     no_prefix_val = val
-                    for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                    for prefix in BRAND_PREFIXES:
                         if val.startswith(prefix):
                             no_prefix_val = val.replace(prefix, '', 1).strip()
                             break
@@ -808,7 +813,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
                     # 2.2 Add Prefix (Reverse match)
                     if not targets:
-                        for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                        for prefix in BRAND_PREFIXES:
                             if check_name(f"{prefix} {val}"):
                                 targets.append((check_name(f"{prefix} {val}"), None))
                                 break
@@ -875,11 +880,11 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             # COMBO" -> "PRIORITY DRIFT COMBO ASSORTED"), not the plain Assorted one.
                             if re.search(r'\bCOMBO\b', b):
                                 fam = re.match(r'^(.*?)(?:\s*\d{3,}.*|\s+COMBO\b.*)$', b).group(1).strip()
-                                fam_no_pref = re.sub(r'^(PRIORITY|LEVEL NXT|TRAWORLD)\s+', '', fam)
+                                fam_no_pref = re.sub(r'^(' + '|'.join(BRAND_PREFIXES) + r')\s+', '', fam)
                                 for cand in dict.fromkeys([f"{fam} COMBO ASSORTED", f"{fam_no_pref} COMBO ASSORTED", f"PRIORITY {fam_no_pref} COMBO ASSORTED"]):
                                     if check_name(cand): return check_name(cand)
                             no_pref = b
-                            for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                            for prefix in BRAND_PREFIXES:
                                 if b.startswith(prefix):
                                     no_pref = b.replace(prefix, '', 1).strip()
                                     break
@@ -887,7 +892,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             # Reverse: ERP omits the brand prefix the catalog name carries (e.g.
                             # "CAMBRIDGE 001 LAPTOP BAG" -> "PRIORITY CAMBRIDGE 001 LAPTOP BAG").
                             if no_pref == b:
-                                for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                for prefix in BRAND_PREFIXES:
                                     if check_name(f"{prefix} {b}"): return check_name(f"{prefix} {b}")
 
                             # Try appending "ASSORTED" directly with the design number intact —
@@ -1051,7 +1056,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             base = " ".join(base.split())
 
                             base_no_prefix = base
-                            for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                            for prefix in BRAND_PREFIXES:
                                 if base.startswith(prefix):
                                     base_no_prefix = base.replace(prefix, '', 1).strip()
                                     break
@@ -1064,7 +1069,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                             for fam in dict.fromkeys([f for f in [base, base_no_prefix] if f]):
                                 group_list = products_by_group.get(fam, [])
                                 if not group_list:
-                                    for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                                    for prefix in BRAND_PREFIXES:
                                         group_list = products_by_group.get(f"{prefix} {fam}", [])
                                         if group_list: break
                                 if not group_list:
@@ -1107,7 +1112,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                     if base_assorted in products_by_group:
                         group_targets = products_by_group[base_assorted]
                     else:
-                        for prefix in ['PRIORITY', 'LEVEL NXT', 'TRAWORLD']:
+                        for prefix in BRAND_PREFIXES:
                             p_no = " ".join(base_assorted.replace(prefix, '', 1).strip().split())
                             p_yes = f"{prefix} {base_assorted}"
                             if p_no in products_by_group:
