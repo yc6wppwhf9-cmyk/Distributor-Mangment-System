@@ -397,11 +397,12 @@ async def bulk_update_stock(
         raise HTTPException(status_code=500, detail=f"Stock Update Failed: {str(e)}")
 
 
-async def _update_prices_by_sku(df, sku_col, price_col, current_user):
+async def _update_prices_by_sku(df, sku_col, price_col, mrp_col, current_user):
     """Set the price of each product found by one of its colour SKUs.
 
-    MRP is recalculated from the product's discount so the admin product
-    form (which derives price from MRP) keeps the same price on save.
+    MRP comes from the sheet when given; otherwise it is recalculated from
+    the product's discount so the admin product form (which derives price
+    from MRP) keeps the same price on save.
     """
     updated, unchanged, not_found, invalid = [], 0, [], []
     seen_products = {}
@@ -413,6 +414,10 @@ async def _update_prices_by_sku(df, sku_col, price_col, current_user):
             new_price = float(re.sub(r'[^0-9.]', '', str(row.get(price_col) or '')))
         except ValueError:
             new_price = 0
+        try:
+            sheet_mrp = float(re.sub(r'[^0-9.]', '', str(row.get(mrp_col) or ''))) if mrp_col else 0
+        except ValueError:
+            sheet_mrp = 0
         if new_price <= 0:
             invalid.append(sku)
             continue
@@ -420,7 +425,7 @@ async def _update_prices_by_sku(df, sku_col, price_col, current_user):
         product = await db.products.find_one(
             {"$or": [{"colors.sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}},
                      {"sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}}]},
-            {"_id": 0, "id": 1, "name": 1, "price": 1, "discount_percentage": 1, "special_discount": 1}
+            {"_id": 0, "id": 1, "name": 1, "price": 1, "mrp": 1, "discount_percentage": 1, "special_discount": 1}
         )
         if not product:
             not_found.append(sku)
@@ -429,13 +434,17 @@ async def _update_prices_by_sku(df, sku_col, price_col, current_user):
             continue  # other colours of the same product carry the same price
         seen_products[product["id"]] = new_price
 
-        if abs((product.get("price") or 0) - new_price) < 0.01:
+        same_price = abs((product.get("price") or 0) - new_price) < 0.01
+        same_mrp = sheet_mrp <= 0 or abs((product.get("mrp") or 0) - sheet_mrp) < 0.01
+        if same_price and same_mrp:
             unchanged += 1
             continue
 
         discount = (product.get("discount_percentage") or 0) + (product.get("special_discount") or 0)
         update = {"price": new_price}
-        if 0 < discount < 100:
+        if sheet_mrp > 0:
+            update["mrp"] = sheet_mrp
+        elif 0 < discount < 100:
             factor = 1 - discount / 100
             mrp = round(new_price / factor)
             update["mrp"] = mrp if round(mrp * factor) == round(new_price) else round(new_price / factor, 2)
@@ -484,7 +493,8 @@ async def bulk_update_prices(
         sku_col = get_col(['SKU', 'INV', 'ITEM CODE', 'ITEMCODE'])
         exact_price_col = get_col(['NEW PRICE', 'NET PRICE', 'PRICE'])
         if sku_col and exact_price_col:
-            return await _update_prices_by_sku(df, sku_col, exact_price_col, current_user)
+            sku_mrp_col = get_col(['MRP', 'M.R.P', 'PRINT MRP', 'MRP PRICE'])
+            return await _update_prices_by_sku(df, sku_col, exact_price_col, sku_mrp_col, current_user)
 
         # Headers logic based on user's manual price list format
         group_col = get_col(['NAME', 'PRODUCT NAME', 'PRODUCT', 'DESIGN GROUP', 'DESIGNGROUP', 'DESIGN', 'GROUP', 'MODEL', 'PARTICULARS'])
