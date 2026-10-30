@@ -117,6 +117,8 @@ const AdminDashboard = () => {
   const [managementUsers, setManagementUsers] = useState([]);
   const [usersSubTab, setUsersSubTab] = useState('warehouse');
   const [userSearch, setUserSearch] = useState('');
+  const [selectedDistIds, setSelectedDistIds] = useState([]);
+  const [bulkSalespersonId, setBulkSalespersonId] = useState('');
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [distDialogOpen, setDistDialogOpen] = useState(false);
@@ -800,6 +802,28 @@ const AdminDashboard = () => {
     }
   );
 
+  const toggleDistSelected = (id) => setSelectedDistIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+
+  const handleBulkAssignSalesperson = async () => {
+    if (selectedDistIds.length === 0 || !bulkSalespersonId) return;
+    const sp = salesPersons.find(s => s.id === bulkSalespersonId);
+    const tid = toast.loading('Assigning...');
+    try {
+      const res = await api.put('/admin/distributors/assign-salesperson', {
+        distributor_ids: selectedDistIds,
+        salesperson_id: bulkSalespersonId === 'none' ? null : bulkSalespersonId,
+      });
+      toast.success(res.data.message, { id: tid });
+      setDistributors(prev => prev.map(d => selectedDistIds.includes(d.id)
+        ? { ...d, salesperson_id: sp?.id || null, salesperson_name: sp?.name || null }
+        : d));
+      setSelectedDistIds([]);
+      setBulkSalespersonId('');
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Failed to assign', { id: tid });
+    }
+  };
+
   const handleCreateAdmin = async (e) => {
     e.preventDefault();
     const tid = toast.loading('Creating Admin...');
@@ -1374,8 +1398,41 @@ const AdminDashboard = () => {
                       u.phone?.toLowerCase().includes(userSearch.toLowerCase())
                     );
 
+                    const isDist = activeTab === 'distributors';
+                    const allShownSelected = filteredUsers.length > 0 && filteredUsers.every(u => selectedDistIds.includes(u.id));
+                    const toggleAllShown = () => setSelectedDistIds(prev => allShownSelected
+                      ? prev.filter(id => !filteredUsers.some(u => u.id === id))
+                      : [...new Set([...prev, ...filteredUsers.map(u => u.id)])]);
+
                     return (
                       <>
+                        {isDist && (
+                          <div className="flex flex-col md:flex-row md:items-center gap-3 px-6 md:px-10 py-4 bg-neutral-50 dark:bg-neutral-900/50 border-b border-neutral-100 dark:border-neutral-800">
+                            <label className="flex items-center gap-2 text-xs font-black uppercase tracking-widest text-neutral-500 cursor-pointer">
+                              <input type="checkbox" checked={allShownSelected} onChange={toggleAllShown} className="w-4 h-4 accent-neutral-900" />
+                              Select all shown
+                            </label>
+                            <span className="text-xs font-bold text-neutral-400">{selectedDistIds.length} selected</span>
+                            <div className="flex gap-2 md:ml-auto w-full md:w-auto">
+                              <select
+                                value={bulkSalespersonId}
+                                onChange={e => setBulkSalespersonId(e.target.value)}
+                                className="h-11 flex-1 md:w-56 rounded-xl border-2 border-neutral-100 dark:border-neutral-800 bg-white dark:bg-neutral-900 dark:text-neutral-100 px-3 text-sm font-bold"
+                              >
+                                <option value="">Assign salesperson...</option>
+                                {salesPersons.map(sp => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
+                                <option value="none">— Remove salesperson —</option>
+                              </select>
+                              <Button
+                                onClick={handleBulkAssignSalesperson}
+                                disabled={selectedDistIds.length === 0 || !bulkSalespersonId}
+                                className="h-11 px-5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-black uppercase tracking-widest"
+                              >
+                                Assign {selectedDistIds.length > 0 ? selectedDistIds.length : ''}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                         <div className="md:hidden space-y-4 px-6 pb-6 pt-6">
                           {filteredUsers.length === 0 ? (
                             <div className="text-center py-8 text-neutral-400 font-bold uppercase tracking-widest text-xs">No users found</div>
@@ -1384,11 +1441,15 @@ const AdminDashboard = () => {
                               <div key={i} className="bg-neutral-50 dark:bg-neutral-900 rounded-3xl p-6 border border-neutral-100 dark:border-neutral-800 space-y-4 shadow-sm">
                                 <div className="flex justify-between items-start">
                                   <div>
+                                    {isDist && (
+                                      <input type="checkbox" checked={selectedDistIds.includes(d.id)} onChange={() => toggleDistSelected(d.id)} className="w-5 h-5 mb-2 accent-neutral-900" />
+                                    )}
                                     <div className="font-black text-neutral-900 dark:text-neutral-100 text-lg">{d?.name}</div>
                                     <div className="text-sm text-neutral-500 font-medium break-all">{d?.email}</div>
                                     <div className="flex flex-wrap gap-2 mt-2">
                                       {d?.phone && <span className="text-[10px] bg-neutral-100 dark:bg-neutral-800 px-2 py-1 rounded-md text-neutral-500 font-bold uppercase">{d.phone}</span>}
                                       {d?.role === 'distributor' && d?.city && <span className="text-[10px] bg-blue-50 dark:bg-blue-900/20 text-blue-600 px-2 py-1 rounded-md font-bold uppercase">{d.city}</span>}
+                                      {d?.role === 'distributor' && d?.salesperson_name && <span className="text-[10px] bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 px-2 py-1 rounded-md font-bold uppercase">SP: {d.salesperson_name}</span>}
                                       {d?.role === 'sales' && d?.zone && <span className="text-[10px] bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 px-2 py-1 rounded-md font-bold uppercase">City: {d.zone}</span>}
                                     </div>
                                   </div>
@@ -1420,6 +1481,7 @@ const AdminDashboard = () => {
                           <table className="w-full text-left">
                             <thead>
                               <tr className="bg-neutral-50 dark:bg-neutral-900/50 text-[11px] font-black text-neutral-400 uppercase tracking-[0.2em] border-b border-neutral-100 dark:border-neutral-800">
+                                {isDist && <th className="pl-10 py-6 w-4"></th>}
                                 <th className="px-10 py-6">Partner Identity</th>
                                 <th className="px-10 py-6">Access Credentials</th>
                                 <th className="px-10 py-6">Onboarding Date</th>
@@ -1429,12 +1491,18 @@ const AdminDashboard = () => {
                             <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
                               {filteredUsers.map((d, i) => (
                                 <tr key={i} className="group hover:bg-neutral-50/50 dark:hover:bg-neutral-900/30 transition-colors">
+                                  {isDist && (
+                                    <td className="pl-10 py-8 w-4">
+                                      <input type="checkbox" checked={selectedDistIds.includes(d.id)} onChange={() => toggleDistSelected(d.id)} className="w-5 h-5 accent-neutral-900" />
+                                    </td>
+                                  )}
                                   <td className="px-10 py-8">
                                     <div className="font-black text-neutral-900 dark:text-neutral-100 text-lg mb-0.5">{d?.name}</div>
                                     <div className="text-sm text-neutral-500 font-medium">{d?.email}</div>
                                     <div className="flex flex-wrap gap-2 mt-2">
                                       {d?.phone && <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest">{d.phone}</span>}
                                       {d?.role === 'distributor' && d?.city && <span className="text-[10px] text-blue-600 font-black uppercase tracking-widest flex items-center gap-1 bg-blue-50 dark:bg-blue-900/20 px-2 py-0.5 rounded-lg border border-blue-100 dark:border-blue-900/30">{d.city}</span>}
+                                      {d?.role === 'distributor' && d?.salesperson_name && <span className="text-[10px] text-emerald-600 font-black uppercase tracking-widest flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-0.5 rounded-lg border border-emerald-100 dark:border-emerald-900/30">SP: {d.salesperson_name}</span>}
                                       {d?.role === 'sales' && d?.zone && <span className="text-[10px] text-emerald-600 font-black uppercase tracking-widest flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-0.5 rounded-lg border border-emerald-100 dark:border-emerald-900/30">City: {d.zone}</span>}
                                     </div>
                                   </td>

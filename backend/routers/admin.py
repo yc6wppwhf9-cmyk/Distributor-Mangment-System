@@ -143,6 +143,38 @@ async def delete_distributor(user_id: str, current_user: User = Depends(get_admi
     return await delete_user(user_id, current_user)
 
 
+@router.put("/admin/distributors/assign-salesperson")
+async def bulk_assign_salesperson(payload: dict = Body(...), current_user: User = Depends(get_admin_user)):
+    ids = [str(i) for i in (payload.get("distributor_ids") or []) if i]
+    sp_id = payload.get("salesperson_id") or None
+    if not ids:
+        raise HTTPException(status_code=400, detail="Select at least one distributor")
+
+    sp_name = None
+    if sp_id:
+        sp = await db.users.find_one({"id": sp_id, "role": "sales"}, {"_id": 0, "name": 1})
+        if not sp:
+            raise HTTPException(status_code=404, detail="Salesperson not found")
+        sp_name = sp.get("name")
+
+    res = await db.users.update_many(
+        {"id": {"$in": ids}, "role": "distributor"},
+        {"$set": {"salesperson_id": sp_id, "salesperson_name": sp_name}}
+    )
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "action": "bulk_assign_salesperson",
+        "target_ids": ids,
+        "salesperson_id": sp_id,
+        "salesperson_name": sp_name,
+        "performed_by": current_user.id,
+        "performed_by_name": current_user.name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    who = sp_name or "no salesperson"
+    return {"message": f"Assigned {res.matched_count} distributors to {who}", "count": res.matched_count}
+
+
 @router.put("/distributor-update/{user_id}")
 async def update_distributor(user_id: str, user_data: dict = Body(...), current_user: User = Depends(get_admin_user)):
     try:
