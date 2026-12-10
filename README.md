@@ -12,13 +12,6 @@ Ordering portal for Priority Bags distributors, with admin, sales, warehouse and
 - **Backend entry point:** `backend/main.py` (`app`). Render starts it through `run.py`. `backend/server.py` is an old copy and is not used.
 - **Frontend:** `cd frontend && yarn install && yarn build` (uses craco). Set `REACT_APP_BACKEND_URL` to the backend URL.
 
-## Backend settings (environment variables)
-
-`MONGO_URL`, `DB_NAME`, `SECRET_KEY`, `FERNET_KEY`, `RESEND_API_KEY`, `SENDER_EMAIL`, `ADMIN_EMAIL`,
-`WAREHOUSE_EMAIL`, `MANAGEMENT_EMAIL`, `FEEDBACK_EMAIL`, Interakt and Cloudinary keys, and for the
-automatic stock email: `EMAIL_USER_STOCK`, `EMAIL_PASS_STOCK`, `EMAIL_IMAP_SERVER`, `EMAIL_SUBJECT_KEYWORD`.
-Keep their values in Render, never in this repository.
-
 ## Rules the backend enforces
 
 - Order prices and totals come from the current product price, never from the browser.
