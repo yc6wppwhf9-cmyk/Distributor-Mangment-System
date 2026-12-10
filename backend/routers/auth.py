@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 import resend
 
-from ..config import SECRET_KEY, ALGORITHM, cipher_suite, _RESET_TOKEN_EXPIRE_MINUTES
+from ..config import SECRET_KEY, ALGORITHM, _RESET_TOKEN_EXPIRE_MINUTES
 from ..database import db
 from .maintenance import get_maintenance_state
 from ..models import User, UserCreate, UserLogin, PasswordChange, Token, ForgotPasswordRequest, ResetPasswordRequest
@@ -30,10 +30,14 @@ limiter = Limiter(key_func=get_remote_address)
 @router.post("/auth/register", response_model=User)
 @limiter.limit("10/minute")
 async def register(request: Request, user_data: UserCreate, current_user: User = Depends(get_admin_user)):
-    # Only super_admin can create sales, warehouse, or management accounts
-    SUPER_ADMIN_ONLY_ROLES = {"sales", "warehouse", "management"}
-    if user_data.role in SUPER_ADMIN_ONLY_ROLES and current_user.role != "super_admin":
-        raise HTTPException(status_code=403, detail=f"Only Super Admin can create {user_data.role} accounts")
+    # Explicit list of which roles each kind of admin may create. Anything else, including
+    # unknown roles and super_admin itself, is refused.
+    ASSIGNABLE_ROLES = {
+        "super_admin": {"distributor", "admin", "sales", "warehouse", "management"},
+        "admin": {"distributor"},
+    }
+    if user_data.role not in ASSIGNABLE_ROLES.get(current_user.role, set()):
+        raise HTTPException(status_code=403, detail=f"You are not allowed to create {user_data.role} accounts")
 
     # Check if user exists (by email and name)
     existing_email = await db.users.find_one({"email": user_data.email}, {"_id": 0})
@@ -49,13 +53,11 @@ async def register(request: Request, user_data: UserCreate, current_user: User =
     raw_password = user_dict.pop('password')
     hashed_password = get_password_hash(raw_password)
     user_dict['hashed_password'] = hashed_password
-    user_dict['encrypted_password'] = cipher_suite.encrypt(raw_password.encode()).decode()
 
     user_dict['is_first_login'] = True
     user_obj = User(**{k: v for k, v in user_dict.items() if k != 'hashed_password'})
     doc = user_obj.model_dump()
     doc['hashed_password'] = hashed_password
-    doc['encrypted_password'] = cipher_suite.encrypt(raw_password.encode()).decode()
     doc['created_at'] = doc['created_at'].isoformat() if isinstance(doc['created_at'], datetime) else doc['created_at']
 
     await db.users.insert_one(doc)
@@ -121,14 +123,10 @@ async def change_password(data: PasswordChange, current_user: User = Depends(get
         raise HTTPException(status_code=400, detail="Current password incorrect")
 
     hashed_new = get_password_hash(data.new_password)
-    encrypted_new = cipher_suite.encrypt(data.new_password.encode()).decode()
     await db.users.update_one(
         {"id": current_user.id},
-        {"$set": {
-            "hashed_password": hashed_new,
-            "encrypted_password": encrypted_new,
-            "is_first_login": False
-        }}
+        {"$set": {"hashed_password": hashed_new, "is_first_login": False},
+         "$unset": {"encrypted_password": "", "password_text": ""}}
     )
     return {"message": "Password updated successfully"}
 

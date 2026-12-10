@@ -48,10 +48,10 @@ async def export_orders_excel(
             if date_query:
                 query["created_at"] = date_query
 
-        orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(2000)
+        orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(None)
 
         # Pre-fetch products for name lookup
-        products = await db.products.find({}, {"id": 1, "name": 1}).to_list(10000)
+        products = await db.products.find({}, {"id": 1, "name": 1}).to_list(None)
         product_map = {p['id']: p.get('name', 'Unknown') for p in products}
 
         export_data = []
@@ -246,16 +246,16 @@ async def download_orders_excel(current_user: User = Depends(get_admin_user), st
             # End of day for comparison
             query["created_at"]["$lte"] = f"{end}T23:59:59.999Z"
 
-    orders = await db.orders.find(query, {"_id": 0}).to_list(10000)
+    orders = await db.orders.find(query, {"_id": 0}).to_list(None)
     if not orders:
         raise HTTPException(status_code=404, detail="No orders found")
 
     # Fetch products for lookup to show real names and categories
-    all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "sub_category": 1, "design_group": 1}).to_list(10000)
+    all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "sub_category": 1, "design_group": 1}).to_list(None)
     product_map = {p.get('id'): p for p in all_products if p.get('id')}
 
     # Fetch all distributors to get Zone and accurate Email
-    all_users = await db.users.find({"role": "distributor"}, {"_id": 0, "id": 1, "email": 1, "zone": 1}).to_list(10000)
+    all_users = await db.users.find({"role": "distributor"}, {"_id": 0, "id": 1, "email": 1, "zone": 1}).to_list(None)
     user_map = {u.get('id'): u for u in all_users if u.get('id')}
 
     # Process orders for better Excel format: One row per item
@@ -307,7 +307,7 @@ async def download_orders_excel(current_user: User = Depends(get_admin_user), st
 
 @router.get("/reports/products/excel")
 async def download_products_excel(current_user: User = Depends(get_admin_user)):
-    products = await db.products.find({}, {"_id": 0}).to_list(10000)
+    products = await db.products.find({}, {"_id": 0}).to_list(None)
     if not products:
         raise HTTPException(status_code=404, detail="No products found")
 
@@ -376,7 +376,7 @@ async def download_sales_excel(current_user: User = Depends(get_admin_user)):
 
 
 async def download_users_excel(role: str):
-    users = await db.users.find({"role": role}, {"_id": 0, "hashed_password": 0}).to_list(1000)
+    users = await db.users.find({"role": role}, {"_id": 0, "hashed_password": 0}).to_list(None)
     if not users:
         raise HTTPException(status_code=404, detail=f"No {role} users found")
 
@@ -419,7 +419,7 @@ async def download_secondary_sales_excel(current_user: User = Depends(get_admin_
         if end:
             query["created_at"]["$lte"] = f"{end}T23:59:59.999Z"
 
-    sales = await db.secondary_sales.find(query).sort("created_at", -1).to_list(1000)
+    sales = await db.secondary_sales.find(query).sort("created_at", -1).to_list(None)
 
     if not sales:
         raise HTTPException(status_code=404, detail="No sales found for the selected period")

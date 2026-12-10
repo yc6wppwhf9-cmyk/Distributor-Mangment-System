@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import Navbar from '../components/Navbar';
@@ -17,6 +17,10 @@ const Checkout = () => {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
+  // One id per checkout: if the order request is sent twice, the server returns the same order.
+  const requestIdRef = useRef(
+    (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
 
   const [formData, setFormData] = useState({
     address: '',
@@ -83,13 +87,15 @@ const Checkout = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
 
     try {
       const response = await api.post('/orders', {
         items: cart.items,
         total_amount: calculateTotal(),
-        shipping_address: formData
+        shipping_address: formData,
+        request_id: requestIdRef.current
       });
 
       toast.success('Order Placed Successfully!');

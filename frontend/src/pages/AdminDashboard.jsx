@@ -676,7 +676,7 @@ const AdminDashboard = () => {
     setDistributorForm({
       name: d.name || '',
       email: d.email || '',
-      password: d.password_text || '',
+      password: '',
       address: d.address || '',
       city: d.city || '',
       state: d.state || '',
@@ -861,7 +861,25 @@ const AdminDashboard = () => {
     formData.append('file', file);
     const tid = toast.loading('Updating stock levels...');
     try {
-      const res = await api.post('/products/stock-update', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+      let res = await api.post('/products/stock-update', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+      if (res.data.needs_confirmation) {
+        // The sheet is missing many products that are in stock now: it may be a partial file.
+        toast.dismiss(tid);
+        const names = (res.data.would_zero || []).slice(0, 15).join('\n');
+        const more = (res.data.would_zero || []).length > 15 ? `\n...and ${res.data.would_zero.length - 15} more` : '';
+        const ok = window.confirm(
+          `${res.data.message}\n\nProducts that would be set to 0:\n${names}${more}\n\nPress OK only if this is the FULL stock file.`
+        );
+        if (!ok) {
+          toast.success('Stock updated for products in the sheet. Missing products were left unchanged.');
+          loadData();
+          return;
+        }
+        res = await api.post('/products/stock-update', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          params: { allow_mass_zero: true }
+        });
+      }
       toast.success(res.data.message || 'Stock updated', { id: tid });
       if (res.data.not_found && res.data.not_found.length > 0) {
         toast.warning(`Some items not found: ${res.data.not_found.slice(0, 3).join(', ')}...`, { duration: 5000 });
@@ -1465,7 +1483,7 @@ const AdminDashboard = () => {
 
                                 <div className="flex items-center gap-3 py-3 border-t border-dashed border-neutral-200 dark:border-neutral-700">
                                   <code className="bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg font-mono text-xs font-bold w-full text-center">
-                                    {d?.password_text || '********'}
+                                    {'••••••••'}
                                   </code>
                                 </div>
 
@@ -1508,7 +1526,7 @@ const AdminDashboard = () => {
                                   </td>
                                   <td className="px-10 py-8">
                                     <code className="bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-4 py-2 rounded-xl font-mono text-sm font-bold ring-1 ring-blue-100 dark:ring-blue-900/30">
-                                      {d?.password_text || '********'}
+                                      {'••••••••'}
                                     </code>
                                   </td>
                                   <td className="px-10 py-8 text-neutral-400 font-bold text-sm uppercase tracking-wider">

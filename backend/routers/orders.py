@@ -8,6 +8,8 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, File, UploadFile, Form, Body, Request
 import cloudinary.uploader
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 import resend
 
 from ..database import db
@@ -35,6 +37,86 @@ def color_filter(sku, name):
     if sku:
         return {"elem.sku": sku}
     return {"elem.name": {"$regex": f"^{re.escape(str(name or ''))}$", "$options": "i"}}
+
+
+def color_match(sku, name):
+    """The same colour selection as color_filter, written for $elemMatch inside a query."""
+    if sku:
+        return {"sku": sku}
+    return {"name": {"$regex": f"^{re.escape(str(name or ''))}$", "$options": "i"}}
+
+
+def allocate_across_colors(colors, quantity):
+    """Split an order quantity across a product's colours as evenly as possible without
+    taking more of any colour than it has in stock. When one colour runs short, the rest is
+    spread over the colours that still have stock. Returns one quantity per colour, or None
+    when all colours together hold less than the quantity ordered."""
+    available = [max(0, int(c.get('stock') or 0)) for c in colors]
+    if quantity <= 0 or sum(available) < quantity:
+        return None
+    allocation = [0] * len(colors)
+    remaining = quantity
+    while remaining > 0:
+        open_idx = [i for i in range(len(colors)) if allocation[i] < available[i]]
+        share, extra = divmod(remaining, len(open_idx))
+        for k, i in enumerate(open_idx):
+            take = min(share + (1 if k < extra else 0), available[i] - allocation[i])
+            allocation[i] += take
+            remaining -= take
+    return allocation
+
+
+async def _return_stock(lines):
+    """Put back stock taken for an order: lines are (product_id, sku, colour name or None, qty)."""
+    for product_id, sku, color, qty in lines:
+        try:
+            if color is None:
+                await db.products.update_one({"id": product_id}, {"$inc": {"stock": qty}})
+            else:
+                await db.products.update_one(
+                    {"id": product_id},
+                    {"$inc": {"stock": qty, "colors.$[elem].stock": qty}},
+                    array_filters=[color_filter(sku, color)]
+                )
+        except Exception as e:
+            logging.error(f"Could not return {qty} units of {product_id}/{color}: {e}")
+
+
+async def restore_order_stock(order):
+    """Return the stock held by an order's items (used when an order is cancelled)."""
+    await _return_stock([
+        (i['product_id'], i.get('sku'), i.get('color'), i['quantity'])
+        for i in order.get('items', []) if i.get('product_id') and i.get('quantity')
+    ])
+
+
+_order_counter_seeded = False
+
+
+async def next_order_number():
+    """Allocate the next HS/000123/26-27 reference atomically, so two checkouts at the same
+    moment can never receive the same number."""
+    global _order_counter_seeded
+    if not _order_counter_seeded:
+        highest = await db.orders.count_documents({})
+        async for o in db.orders.find({"order_number": {"$regex": r"^HS/\d+/"}}, {"_id": 0, "order_number": 1}):
+            try:
+                highest = max(highest, int(o["order_number"].split("/")[1]))
+            except (ValueError, IndexError):
+                pass
+        await db.counters.update_one({"_id": "order_number"}, {"$max": {"seq": highest}}, upsert=True)
+        _order_counter_seeded = True
+
+    doc = await db.counters.find_one_and_update(
+        {"_id": "order_number"}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER
+    )
+    now = datetime.now(timezone.utc)
+    # Financial year starts in April
+    if now.month <= 3:
+        fy = f"{str(now.year-1)[-2:]}-{str(now.year)[-2:]}"
+    else:
+        fy = f"{str(now.year)[-2:]}-{str(now.year+1)[-2:]}"
+    return f"HS/{doc['seq']:06d}/{fy}"
 
 
 def get_moq_for_product(product: dict) -> int:
@@ -363,129 +445,144 @@ async def create_order(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user)
 ):
-    # 1. Verification Phase: Check all stock levels and MOQ first
+    # 0. Resolve who the order is for. Admins may place it for any distributor; a salesperson
+    # only for a distributor assigned to them.
+    target_user = current_user
+    if order_data.user_id and current_user.role in ["admin", "super_admin", "sales"]:
+        proxy_user = await db.users.find_one({"id": order_data.user_id}, {"_id": 0})
+        if not proxy_user or proxy_user.get("role") != "distributor":
+            raise HTTPException(status_code=404, detail="Distributor not found")
+        if current_user.role == "sales" and proxy_user.get("salesperson_id") != current_user.id:
+            raise HTTPException(status_code=403, detail="This distributor is not assigned to you")
+        target_user = User(**proxy_user)
+
+    # A repeated submission of the same checkout (double tap, retry after a network error)
+    # returns the order already placed instead of creating a second one.
+    request_id = (order_data.request_id or "").strip() or None
+    if request_id:
+        existing = await db.orders.find_one({"placed_by_id": current_user.id, "request_id": request_id}, {"_id": 0})
+        if existing:
+            return Order(**existing)
+
+    # 1. Verification phase: MOQ, prices and stock, all read from the database. Prices sent
+    # by the browser are ignored, so a stale cart or an edited request cannot set the amount.
+    prices = {}
     for item in order_data.items:
         product = await db.products.find_one({"id": item.product_id})
         if not product:
             raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
 
-        # MOQ Check
         moq = get_moq_for_product(product)
         if item.quantity < moq:
             logging.warning(f"Checkout Blocked: Product {product.get('id')} requires MOQ {moq}, but user requested {item.quantity}")
             raise HTTPException(status_code=400, detail=f"Minimum order for {product.get('name')} is {moq} units")
+        if item.quantity <= 0:
+            raise HTTPException(status_code=400, detail=f"Quantity for {product.get('name')} must be at least 1")
 
-        if product.get('stock', 0) < item.quantity:
+        insufficient = product.get('stock', 0) < item.quantity
+        if not insufficient and product.get('colors'):
+            insufficient = allocate_across_colors(product['colors'], item.quantity) is None
+        if insufficient:
             raise HTTPException(
                 status_code=400,
                 detail=f"Insufficient stock for {product.get('name', 'Product')}. Available: {product.get('stock')}, Requested: {item.quantity}"
             )
+        prices[item.product_id] = float(product.get('price') or 0)
 
-    # 2. Execution Phase
-    order_count = await db.orders.count_documents({}) + 1
-    # Calculate Financial Year (FY)
-    now = datetime.now(timezone.utc)
-    # FY starts in April. If month is 1-3, year is (current-1 to current). Else (current to current+1)
-    if now.month <= 3:
-        fy = f"{str(now.year-1)[-2:]}-{str(now.year)[-2:]}"
-    else:
-        fy = f"{str(now.year)[-2:]}-{str(now.year+1)[-2:]}"
+    # One rounding rule: line amount = current price x quantity; the order total is the
+    # sum of the lines, rounded to the nearest rupee.
+    total_amount = round(sum(prices[i.product_id] * i.quantity for i in order_data.items))
 
-    order_number = f"HS/{order_count:06d}/{fy}"
-    total_amount = round(order_data.total_amount)
-
+    # 2. Execution phase. Every stock deduction is recorded so that, if any later step fails,
+    # all of them are put back and no stock disappears without an order.
+    applied = []  # (product_id, sku, colour name or None, qty)
     final_items = []
+    try:
+        for item in order_data.items:
+            price = prices[item.product_id]
+            product = await db.products.find_one({"id": item.product_id})
 
-    for item in order_data.items:
-        # Fetch fresh product data again to be sure
-        product = await db.products.find_one({"id": item.product_id})
-
-        # Handle NO COLORS (Simple Product)
-        if not product or not product.get('colors'):
-            result = await db.products.update_one(
-                {"id": item.product_id, "stock": {"$gte": item.quantity}},
-                {"$inc": {"stock": -item.quantity}}
-            )
-
-            if result.modified_count == 0:
-                raise HTTPException(status_code=400, detail=f"Failed to secure stock for {product.get('name')}. Please try again.")
-
-            item_dump = item.model_dump()
-            # If color was generic 'Standard', ensure it's recorded
-            if not item_dump.get('color'): item_dump['color'] = 'Standard'
-            final_items.append(item_dump)
-            continue
-
-        # Handle COLORS (Balanced Assortment Logic)
-        colors = product.get('colors', [])
-        n_colors = len(colors)
-        if n_colors == 0:  # Should not happen if check passed
-            continue
-
-        base_qty = item.quantity // n_colors
-        remainder = item.quantity % n_colors
-
-        for idx, col in enumerate(colors):
-            qty_to_take = base_qty + (1 if idx < remainder else 0)
-            if qty_to_take == 0: continue
-
-            # Atomic Update with Condition
-            try:
+            # Product without colours
+            if not product or not product.get('colors'):
                 result = await db.products.update_one(
-                    {"id": item.product_id, "stock": {"$gte": qty_to_take}},
-                    {
-                        "$inc": {
-                            "stock": -qty_to_take,
-                            "colors.$[elem].stock": -qty_to_take
-                        }
-                    },
-                    array_filters=[color_filter(col.get('sku'), col['name'])]
+                    {"id": item.product_id, "stock": {"$gte": item.quantity}},
+                    {"$inc": {"stock": -item.quantity}}
                 )
-
                 if result.modified_count == 0:
-                    # Critical failure - stock changed mid-process
-                    logging.error(f"Race condition hit for {product.get('name')} color {col['name']}")
-                    raise HTTPException(status_code=400, detail=f"Stock updated while processing. Please retry order.")
+                    raise HTTPException(status_code=400, detail=f"Failed to secure stock for {(product or {}).get('name', 'Product')}. Please try again.")
+                applied.append((item.product_id, None, None, item.quantity))
+
+                item_dump = item.model_dump()
+                if not item_dump.get('color'):
+                    item_dump['color'] = 'Standard'
+                item_dump['price'] = price
+                final_items.append(item_dump)
+                continue
+
+            # Colours: balanced assortment, but never more of a colour than it has in stock.
+            colors = product['colors']
+            allocation = allocate_across_colors(colors, item.quantity)
+            if allocation is None:
+                raise HTTPException(status_code=400, detail=f"Insufficient stock for {product.get('name', 'Product')}. Please refresh and try again.")
+
+            for col, qty_to_take in zip(colors, allocation):
+                if qty_to_take <= 0:
+                    continue
+                result = await db.products.update_one(
+                    {
+                        "id": item.product_id,
+                        "stock": {"$gte": qty_to_take},
+                        "colors": {"$elemMatch": {**color_match(col.get('sku'), col.get('name')), "stock": {"$gte": qty_to_take}}},
+                    },
+                    {"$inc": {"stock": -qty_to_take, "colors.$[elem].stock": -qty_to_take}},
+                    array_filters=[color_filter(col.get('sku'), col.get('name'))]
+                )
+                if result.modified_count == 0:
+                    logging.error(f"Race condition hit for {product.get('name')} color {col.get('name')}")
+                    raise HTTPException(status_code=400, detail="Stock updated while processing. Please retry order.")
+                applied.append((item.product_id, col.get('sku'), col.get('name'), qty_to_take))
 
                 final_items.append({
                     "product_id": item.product_id,
                     "quantity": qty_to_take,
                     "color": col['name'],
                     "sku": col.get('sku') or '',
-                    "price": item.price
+                    "price": price,
+                    "product_name": item.product_name or product.get('name'),
+                    "product_image": item.product_image,
                 })
 
-            except Exception as e:
-                logging.error(f"Stock update failed: {e}")
-                raise HTTPException(status_code=500, detail="Order processing failed due to system error.")
+        # 3. Finalize order
+        order_number = await next_order_number()
+        order = Order(
+            order_number=order_number,
+            user_id=target_user.id,
+            user_email=target_user.email,
+            user_name=target_user.name,
+            total_amount=total_amount,
+            shipping_address=order_data.shipping_address,
+            items=final_items,
+            is_punched=False,
+            created_at=datetime.now(timezone.utc)
+        )
 
-    # 3. Finalize Order
-    target_user = current_user
-    if order_data.user_id and current_user.role in ["admin", "sales"]:
-        # Proxy user logic
-        proxy_user = await db.users.find_one({"id": order_data.user_id})
-        if proxy_user:
-            target_user_dict = proxy_user
-            # Create a temporary User object for the order
-            target_user = User(**target_user_dict)
-        else:
-            logging.warning(f"Proxy user {order_data.user_id} not found, falling back to current user")
-
-    order = Order(
-        order_number=order_number,
-        user_id=target_user.id,
-        user_email=target_user.email,
-        user_name=target_user.name,
-        total_amount=total_amount,
-        shipping_address=order_data.shipping_address,
-        items=final_items,
-        is_punched=False,
-        created_at=datetime.now(timezone.utc)
-    )
-
-    doc = order.model_dump()
-    doc['created_at'] = doc['created_at'].isoformat()
-    await db.orders.insert_one(doc)
+        doc = order.model_dump()
+        doc['created_at'] = doc['created_at'].isoformat()
+        doc['placed_by_id'] = current_user.id
+        if request_id:
+            doc['request_id'] = request_id
+        await db.orders.insert_one(doc)
+    except Exception as e:
+        await _return_stock(applied)
+        if request_id and isinstance(e, DuplicateKeyError):
+            # The same checkout was submitted twice at the same moment: return the first order.
+            existing = await db.orders.find_one({"placed_by_id": current_user.id, "request_id": request_id}, {"_id": 0})
+            if existing:
+                return Order(**existing)
+        if isinstance(e, HTTPException):
+            raise
+        logging.error(f"Order creation failed, stock returned: {e}")
+        raise HTTPException(status_code=500, detail="Order processing failed due to system error. No stock was taken.")
 
     # Clear cart
     await db.carts.update_one(
@@ -782,21 +879,17 @@ async def update_order_status(
     if status in ('confirmed', 'shipped'):
         update_data['is_punched'] = True
 
-    await db.orders.update_one({"id": order_id}, {"$set": update_data})
-
-    # If cancelled, restore stock
     if status == 'cancelled' and old_status != 'cancelled':
-        for item in order.get('items', []):
-            await db.products.update_one(
-                {"id": item['product_id']},
-                {
-                    "$inc": {
-                        "stock": item['quantity'],
-                        "colors.$[elem].stock": item['quantity']
-                    }
-                },
-                array_filters=[color_filter(item.get('sku'), item['color'])]
-            )
+        # Atomic transition: only the request that actually moves the order to cancelled
+        # returns its stock, so repeated or simultaneous cancels cannot restore it twice.
+        flipped = await db.orders.find_one_and_update(
+            {"id": order_id, "status": {"$ne": "cancelled"}},
+            {"$set": update_data}
+        )
+        if flipped:
+            await restore_order_stock(flipped)
+    else:
+        await db.orders.update_one({"id": order_id}, {"$set": update_data})
 
     # Send status update notifications to distributor (non-blocking)
     if status and status != old_status:
@@ -1342,33 +1435,40 @@ async def cancel_order(order_id: str, current_user: User = Depends(get_current_u
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    if current_user.role not in ["admin", "super_admin", "sales", "distributor"] and order.get('user_id') != current_user.id:
+    # Who may cancel: admins any order; a distributor only their own; a salesperson only
+    # orders of distributors assigned to them.
+    role = current_user.role
+    if role in ["admin", "super_admin"]:
+        pass
+    elif role == "distributor":
+        if order.get('user_id') != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+    elif role == "sales":
+        owner = await db.users.find_one({"id": order.get('user_id')}, {"_id": 0, "salesperson_id": 1})
+        if not owner or owner.get('salesperson_id') != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+    else:
         raise HTTPException(status_code=403, detail="Access denied")
-
-    if order.get('status') == 'shipped':
-        raise HTTPException(status_code=400, detail="Shipped orders cannot be cancelled")
-
-    if current_user.role in ["sales", "distributor"] and order.get('status') != 'processing':
-        raise HTTPException(status_code=400, detail="Only processing orders can be cancelled")
 
     if order.get('status') == 'cancelled':
         return {"message": "Order already cancelled"}
+    if order.get('status') in ('shipped', 'delivered'):
+        raise HTTPException(status_code=400, detail="Shipped orders cannot be cancelled")
+    if role in ["sales", "distributor"] and order.get('status') != 'processing':
+        raise HTTPException(status_code=400, detail="Only processing orders can be cancelled")
 
+    # Flip the status in one atomic step and only restore stock if this request made the
+    # change, so a double click or two people cancelling together return stock once.
+    allowed_from = ['processing'] if role in ["sales", "distributor"] else [order.get('status')]
+    flipped = await db.orders.find_one_and_update(
+        {"id": order_id, "status": {"$in": allowed_from}},
+        {"$set": {"status": "cancelled", "cancelled_by": current_user.id,
+                  "cancelled_at": datetime.now(timezone.utc).isoformat()}}
+    )
+    if not flipped:
+        return {"message": "Order already cancelled or changed. Please refresh."}
 
-    # Restore stock
-    for item in order.get('items', []):
-        await db.products.update_one(
-            {"id": item['product_id']},
-            {
-                "$inc": {
-                    "stock": item['quantity'],
-                    "colors.$[elem].stock": item['quantity']
-                }
-            },
-            array_filters=[color_filter(item.get('sku'), item['color'])]
-        )
-
-    await db.orders.update_one({"id": order_id}, {"$set": {"status": "cancelled"}})
+    await restore_order_stock(flipped)
     return {"message": "Order cancelled successfully"}
 
 

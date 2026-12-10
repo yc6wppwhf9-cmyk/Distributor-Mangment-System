@@ -29,7 +29,7 @@ class User(BaseModel):
     salesperson_name: Optional[str] = None
     is_first_login: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    password_text: Optional[str] = None
+    password_text: Optional[str] = None  # no longer filled: passwords are stored only as hashes
 
 
 class UserCreate(BaseModel):
@@ -229,6 +229,8 @@ class OrderCreate(BaseModel):
     total_amount: float = Field(ge=0)
     shipping_address: dict
     user_id: Optional[str] = None
+    # Generated once per checkout by the browser; a resubmission returns the same order.
+    request_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class Feedback(BaseModel):

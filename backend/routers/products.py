@@ -367,6 +367,7 @@ async def bulk_update_stock(
     file: UploadFile = File(...),
     dry_run: bool = False,
     scope: Optional[str] = None,
+    allow_mass_zero: bool = False,
     current_user: User = Depends(get_admin_user)
 ):
     try:
@@ -384,7 +385,8 @@ async def bulk_update_stock(
         # Use simple, robust shared logic
         # Import lazily to avoid circular imports
         from .admin import process_stock_dataframe
-        result = await process_stock_dataframe(df, admin_email=current_user.email, dry_run=dry_run, scope=scope)
+        result = await process_stock_dataframe(df, admin_email=current_user.email, dry_run=dry_run, scope=scope,
+                                              allow_mass_zero=allow_mass_zero)
         if not dry_run:
             invalidate_products_cache()
         return result

@@ -57,11 +57,13 @@ async def get_cart(current_user: User = Depends(get_current_user)):
     # Populate items with names and images
     items = cart.get('items', [])
     for item in items:
-        product = await db.products.find_one({"id": item['product_id']}, {"name": 1, "images": 1})
+        product = await db.products.find_one({"id": item['product_id']}, {"name": 1, "images": 1, "price": 1})
         if product:
             item['product_name'] = product.get('name', 'Unknown Product')
             imgs = product.get('images', [])
             item['product_image'] = imgs[0] if imgs else None
+            # Always show today's price: the order is charged at the current product price.
+            item['price'] = float(product.get('price') or 0)
 
     if isinstance(cart['updated_at'], str):
         cart['updated_at'] = datetime.fromisoformat(cart['updated_at'])

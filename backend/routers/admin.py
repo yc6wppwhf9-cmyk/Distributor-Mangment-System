@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Depends, Body, File, UploadFile
 from ..database import db
 from ..models import User
 from ..dependencies import get_current_user, get_admin_user, get_super_admin_user
-from ..config import cipher_suite, COLOR_CODE_MAP, COLOR_MAP, COMMON_COLORS, get_color_hex
+from ..config import COLOR_CODE_MAP, COLOR_MAP, COMMON_COLORS, get_color_hex
 from ..dependencies import pwd_context
 
 router = APIRouter()
@@ -72,7 +72,7 @@ async def get_stats(current_user: User = Depends(get_current_user)):
 
 @router.get("/admin/users", response_model=List[User])
 async def get_users_by_role(role: str = "distributor", current_user: User = Depends(get_admin_user)):
-    users = await db.users.find({"role": role}, {"_id": 0, "hashed_password": 0}).to_list(1000)
+    users = await db.users.find({"role": role}, {"_id": 0, "hashed_password": 0, "encrypted_password": 0, "password_text": 0}).to_list(None)
     processed = []
     for u in users:
         if isinstance(u.get('created_at'), str):
@@ -81,11 +81,9 @@ async def get_users_by_role(role: str = "distributor", current_user: User = Depe
             except Exception:
                 u['created_at'] = None
 
-        if 'encrypted_password' in u:
-            try:
-                u['password_text'] = cipher_suite.decrypt(u['encrypted_password'].encode()).decode()
-            except Exception:
-                u['password_text'] = "***"
+        # Passwords are stored only as one-way hashes; they are never sent back.
+        u.pop('encrypted_password', None)
+        u.pop('password_text', None)
 
         processed.append(User(**u))
     return processed
@@ -181,6 +179,10 @@ async def update_distributor(user_id: str, user_data: dict = Body(...), current_
         existing = await db.users.find_one({"id": user_id})
         if not existing:
             raise HTTPException(status_code=404, detail="Distributor not found")
+        # A normal admin may only edit distributor accounts, so they cannot change the email
+        # or password of an admin, salesperson or the super admin and take that account over.
+        if current_user.role != "super_admin" and existing.get("role") != "distributor":
+            raise HTTPException(status_code=403, detail="Only Super Admin can edit this account")
 
         # Extract data from the dict more carefully
         update_fields = {
@@ -204,11 +206,13 @@ async def update_distributor(user_id: str, user_data: dict = Body(...), current_
         password = user_data.get('password')
         if password:
             update_fields['hashed_password'] = pwd_context.hash(password)
-            update_fields['encrypted_password'] = cipher_suite.encrypt(password.encode()).decode()
             update_fields['is_first_login'] = True
 
-        await db.users.update_one({"id": user_id}, {"$set": update_fields})
+        await db.users.update_one({"id": user_id}, {"$set": update_fields,
+                                                    "$unset": {"encrypted_password": "", "password_text": ""}})
         return {"message": "Distributor updated successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         logging.error(f"Update failed for user {user_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
@@ -321,8 +325,6 @@ async def import_distributors_excel(file: UploadFile = File(...), current_user: 
                 "name": name,
                 "email": email,
                 "hashed_password": _pwd_context.hash(password),
-                "encrypted_password": cipher_suite.encrypt(password.encode()).decode(),
-                "password_text": password,
                 "role": "distributor",
                 "address": address,
                 "city": city,
@@ -522,7 +524,7 @@ async def get_advanced_analytics(
 BRAND_PREFIXES = ['PRIORITY', 'LEVEL NXT', 'TRAWORLD', 'RELIANCE', 'ROSHAN']
 
 
-async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=None):
+async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=None, allow_mass_zero=False):
     try:
         # Normalize columns robustly
         def normalize(s):
@@ -617,7 +619,7 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
                 logging.error(f"Failed to send low stock alert (Resend): {e}")
 
         # 1. Fetch All Products
-        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "archived_colors": 1, "erp_stock": 1, "sku": 1,
+        all_products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "design_group": 1, "colors": 1, "archived_colors": 1, "erp_stock": 1, "sku": 1, "stock": 1,
                                                  "category": 1, "sub_category": 1, "discount_percentage": 1, "description": 1}).to_list(length=None)
         products_by_id = {p['id']: p for p in all_products}
         products_by_name = {}
@@ -1392,6 +1394,22 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
             all_db_ids = set(p['id'] for p in all_products)
         untouched_ids = all_db_ids - found_ids
 
+        # Safety guard: products missing from the sheet are set to 0, which is right for the
+        # full daily ERP stock file but wrong for a partial sheet (one category, a cut-off
+        # export). If the sheet would sell out an unusually large share of products that are
+        # in stock right now, skip the zeroing unless the admin explicitly confirms it.
+        in_stock_ids = {pid for pid in all_db_ids if (products_by_id[pid].get('stock') or 0) > 0}
+        newly_zeroed = untouched_ids & in_stock_ids
+        zero_limit = max(10, int(len(in_stock_ids) * 0.25))
+        zero_held_back = []
+        if len(newly_zeroed) > zero_limit and not allow_mass_zero and not dry_run:
+            zero_held_back = sorted(products_by_id[pid].get('name', pid) for pid in newly_zeroed)
+            logging.warning(
+                f"Stock import: {len(newly_zeroed)} in-stock products are missing from the sheet "
+                f"(limit {zero_limit}). Zeroing skipped; matched products were still updated."
+            )
+            untouched_ids = set()
+
         if dry_run:
             msg = f"Dry Run: {len(untouched_ids)} missing products WOULD BE ZEROED."
             return {"success": True, "message": msg, "would_zero": list(untouched_ids), "not_found": not_found}
@@ -1427,7 +1445,16 @@ async def process_stock_dataframe(df, admin_email=None, dry_run=False, scope=Non
 
         msg = f"Stock Match Complete. Processed {len(df)} rows. Matched {len(found_ids)} products from Excel. Set {len(untouched_ids)} missing products to 0."
         if not_found: msg += f" {len(not_found)} rows had no match."
-        return {"success": True, "message": msg, "not_found": not_found}
+        result = {"success": True, "message": msg, "not_found": not_found}
+        if zero_held_back:
+            result["needs_confirmation"] = True
+            result["would_zero"] = zero_held_back
+            result["message"] = (
+                f"Stock updated for {len(found_ids)} products. {len(zero_held_back)} products that are in stock "
+                f"now are missing from this sheet, so they were NOT set to 0. If this was the full stock file, "
+                f"confirm to set them to 0."
+            )
+        return result
 
     except Exception as e:
         import traceback

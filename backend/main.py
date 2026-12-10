@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import pandas as pd
 import imaplib
 import email
+import email.utils
+import asyncio
 
 from fastapi import FastAPI, APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -102,12 +104,59 @@ app.add_middleware(
 # Scheduler Init
 scheduler = AsyncIOScheduler()
 
-# Track the last processed email time to prevent re-processing old stock files
-last_processed_email_time = None
+# The time of the last stock email processed is stored in the database, so a restart does
+# not make the job re-import an old file.
+STOCK_EMAIL_STATE_KEY = "stock_email_last_processed"
+
+
+def _fetch_latest_stock_email(email_user, email_pass, imap_server, subject_keyword):
+    """Blocking IMAP work, run in a thread. Returns (email_datetime, xlsx_bytes, filename)
+    for the newest matching email, or None."""
+    mail = imaplib.IMAP4_SSL(imap_server)
+    try:
+        mail.login(email_user, email_pass)
+        mail.select("inbox")
+
+        today = datetime.now(timezone.utc).strftime("%d-%b-%Y")
+        try:
+            status, messages = mail.search(None, f'(SUBJECT "{subject_keyword}" SINCE "{today}")')
+        except Exception:
+            # Fallback for different IMAP implementations
+            status, messages = mail.search(None, f'(SUBJECT "{subject_keyword}")')
+
+        if not messages or not messages[0]:
+            return None
+
+        latest_email_id = messages[0].split()[-1]
+        res, msg_data = mail.fetch(latest_email_id, "(RFC822)")
+        for response_part in msg_data:
+            if not isinstance(response_part, tuple):
+                continue
+            msg = email.message_from_bytes(response_part[1])
+            try:
+                email_dt = email.utils.parsedate_to_datetime(msg.get("Date"))
+            except Exception:
+                logging.warning(f"Could not parse email date: {msg.get('Date')}")
+                email_dt = datetime.now(timezone.utc)
+            if email_dt.tzinfo is None:
+                email_dt = email_dt.replace(tzinfo=timezone.utc)
+
+            for part in msg.walk():
+                if part.get_content_maintype() == 'multipart' or part.get('Content-Disposition') is None:
+                    continue
+                filename = part.get_filename()
+                if filename and filename.lower().endswith('.xlsx'):
+                    return email_dt, part.get_payload(decode=True), filename
+            return email_dt, None, None
+        return None
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
 
 
 async def fetch_and_update_stock_from_email():
-    global last_processed_email_time
     """Background task to fetch stock file from email and update DB directly."""
     email_user = os.environ.get('EMAIL_USER_STOCK')
     email_pass = os.environ.get('EMAIL_PASS_STOCK')
@@ -120,77 +169,40 @@ async def fetch_and_update_stock_from_email():
 
     try:
         logging.info("Checking for Stock Update Emails...")
-        mail = imaplib.IMAP4_SSL(imap_server)
-        mail.login(email_user, email_pass)
-        mail.select("inbox")
-
-        today = datetime.now(timezone.utc).strftime("%d-%b-%Y")
-        try:
-            status, messages = mail.search(None, f'(SUBJECT "{subject_keyword}" SINCE "{today}")')
-        except:
-            # Fallback for different IMAP implementations
-            status, messages = mail.search(None, f'(SUBJECT "{subject_keyword}")')
-
-        if not messages or not messages[0]:
+        found = await asyncio.to_thread(_fetch_latest_stock_email, email_user, email_pass, imap_server, subject_keyword)
+        if not found:
             logging.info("No stock emails found.")
-            mail.logout()
+            return
+        email_dt, file_content, filename = found
+
+        state = await db.settings.find_one({"key": STOCK_EMAIL_STATE_KEY}) or {}
+        last_done = state.get("email_time")
+        if last_done and email_dt.isoformat() <= last_done:
+            logging.info(f"Skipping old email from {email_dt} (Last processed: {last_done})")
+            return
+        if not file_content:
+            logging.info(f"Stock email from {email_dt} has no .xlsx attachment")
             return
 
-        # Get the latest email
-        email_ids = messages[0].split()
-        latest_email_id = email_ids[-1]
-        res, msg_data = mail.fetch(latest_email_id, "(RFC822)")
-
-        file_content = None
-        email_dt = None
-
-        for response_part in msg_data:
-            if isinstance(response_part, tuple):
-                msg = email.message_from_bytes(response_part[1])
-                email_date_str = msg.get("Date")
-
-                # Parse Email Date
-                try:
-                    email_dt = email.utils.parsedate_to_datetime(email_date_str)
-                except Exception as e:
-                    logging.warning(f"Could not parse email date: {email_date_str}")
-                    email_dt = datetime.now(timezone.utc)
-
-                # Check if this email is newer than the last one we processed
-                if last_processed_email_time and email_dt <= last_processed_email_time:
-                    logging.info(f"Skipping old email from {email_dt} (Last processed: {last_processed_email_time})")
-                    mail.logout()
-                    return
-
-                logging.info(f"Found New Stock Email from {email_dt}")
-
-                for part in msg.walk():
-                    if part.get_content_maintype() == 'multipart': continue
-                    if part.get('Content-Disposition') is None: continue
-
-                    filename = part.get_filename()
-                    if filename and filename.endswith('.xlsx'):
-                        file_content = part.get_payload(decode=True)
-                        logging.info(f"   Found Attachment: {filename}")
-                        break
-
-        mail.logout()
-
-        if file_content:
-            try:
-                logging.info("Processing Excel content...")
-                df = pd.read_excel(io.BytesIO(file_content))
-
-                # Use the shared, robust logic
-                from .routers.admin import process_stock_dataframe
-                result = await process_stock_dataframe(df, admin_email=os.environ.get('SENDGRID_TO_EMAIL'))
-
-                logging.info(f"Cloud Automation: {result.get('message')}")
-                last_processed_email_time = email_dt
-
-            except Exception as e:
-                import traceback
-                logging.error(f"Failed to process Excel: {e}\n{traceback.format_exc()}")
+        logging.info(f"Found New Stock Email from {email_dt}: {filename}")
+        try:
+            df = await asyncio.to_thread(pd.read_excel, io.BytesIO(file_content))
+            from .routers.admin import process_stock_dataframe
+            from .services.cache import invalidate_products_cache
+            result = await process_stock_dataframe(df, admin_email=os.environ.get('SENDGRID_TO_EMAIL'))
+            invalidate_products_cache()
+            logging.info(f"Cloud Automation: {result.get('message')}")
+            await db.settings.update_one(
+                {"key": STOCK_EMAIL_STATE_KEY},
+                {"$set": {"key": STOCK_EMAIL_STATE_KEY, "email_time": email_dt.isoformat(), "filename": filename,
+                          "processed_at": datetime.now(timezone.utc).isoformat(),
+                          "result": result.get("message"),
+                          "zero_held_back": len(result.get("would_zero") or []) if result.get("needs_confirmation") else 0}},
+                upsert=True,
+            )
+        except Exception as e:
+            import traceback
+            logging.error(f"Failed to process Excel: {e}\n{traceback.format_exc()}")
 
     except Exception as e:
         logging.error(f"Email Check Failed: {e}")
